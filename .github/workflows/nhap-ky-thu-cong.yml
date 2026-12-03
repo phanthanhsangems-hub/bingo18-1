@@ -1,0 +1,33 @@
+name: Nhập kỳ thủ công
+
+# P307: máy nhà bị vietlott.vn chặn IP và GitHub cũng bị chặn (403), nên không máy nào của
+# hệ thống lấy được kỳ mới. Workflow này nhận kỳ do NGƯỜI DÙNG copy từ vietlott.vn (mở bằng
+# điện thoại 4G) rồi ghi vào DB qua /api/ingest-draws.
+# Luôn chạy THỬ trước (ghi = false): in ra từng kỳ đọc được + cảnh báo lỗ hổng, chưa ghi gì.
+on:
+  workflow_dispatch:
+    inputs:
+      ky:
+        description: 'Dán kết quả, mỗi dòng: số kỳ rồi 3 số (vd: 199135 1 4 4)'
+        required: true
+      ghi:
+        description: 'true = ghi vào DB; false = chạy thử, chưa ghi'
+        required: true
+        default: 'false'
+
+permissions:
+  contents: read
+
+jobs:
+  nhap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nhập kỳ
+        env:
+          KY: ${{ github.event.inputs.ky }}
+          GHI: ${{ github.event.inputs.ghi }}
+          BASE: https://bingo18-633959711537.asia-southeast1.run.app
+          TRIGGER_SECRET: ${{ secrets.TRIGGER_SECRET }}
+        run: python3 scripts/nhap_ky.py

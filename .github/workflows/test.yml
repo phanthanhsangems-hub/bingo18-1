@@ -57,6 +57,7 @@ jobs:
           python test_429.py
           python test_vietlott_timeout.py
           python test_nguon_phu.py
+          python test_nhap_ky.py
           python test_truoc_ky.py
           python test_du_doan_theo_lich.py
           python test_chay_may.py
