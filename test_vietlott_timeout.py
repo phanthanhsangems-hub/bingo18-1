@@ -78,14 +78,16 @@ def home_loi():
     S._VL_LOI['lien_tiep'] += 1
     return []
 with mock.patch.object(S, 'fetch_homepage', side_effect=home_loi), \
+     mock.patch.object(S, 'fetch_nguon_phu', return_value=[]), \
      mock.patch.object(S, 'fetch_detail', return_value=None) as fd:
     S.get_new_since(10)
 kiem("chi 1 lan fetch_detail", fd.call_count == 1, fd.call_count)
 reset()
 with mock.patch.object(S, 'fetch_homepage', return_value=[]), \
+     mock.patch.object(S, 'fetch_nguon_phu', return_value=[]), \
      mock.patch.object(S, 'fetch_detail', return_value=None) as fd:
     S.get_new_since(10)
-kiem("homepage OK nhung chua co ky moi -> van do toi 2 miss", fd.call_count == 2, fd.call_count)
+kiem("homepage rong (khong loi mang) -> van do toi 2 miss", fd.call_count == 2, fd.call_count)
 
 print("=== 7. vong watch ===")
 src = open('sync_to_supabase.py', encoding='utf-8').read()
