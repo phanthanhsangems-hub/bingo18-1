@@ -124,8 +124,21 @@ HEADERS     = {
 #  VIETLOTT FETCHER
 # ══════════════════════════════════════════════════════════════
 
-_session = requests.Session()
-_session.headers.update(HEADERS)
+# P306: 03/12 vietlott.vn mo duoc bang 4G (toi #199163) nhung IP nha bi chan/timeout,
+# DB ket o #199134. VIETLOTT_PROXY (vd http://user:pass@host:port) chi ap cho request toi
+# Vietlott — Supabase/Telegram/app trong may van di mang nha. De trong = nhu cu.
+VIETLOTT_PROXY = os.environ.get('VIETLOTT_PROXY', '').strip()
+
+
+def _tao_phien_vl() -> requests.Session:
+    s = requests.Session()
+    s.headers.update(HEADERS)
+    if VIETLOTT_PROXY:
+        s.proxies.update({'http': VIETLOTT_PROXY, 'https': VIETLOTT_PROXY})
+    return s
+
+
+_session = _tao_phien_vl()
 
 
 def _parse_bingo18(html: str) -> list:
@@ -230,8 +243,7 @@ def _vl_loi_mang(e) -> None:
             _session.close()
         except Exception:
             pass
-        _session = requests.Session()
-        _session.headers.update(HEADERS)
+        _session = _tao_phien_vl()
         logger.warning("Vietlott: %d loi mang lien tiep (%s) — da lam moi phien HTTP", n, e)
 
 
@@ -270,6 +282,62 @@ def fetch_homepage() -> list:
     except Exception as e:
         _bao_vietlott('home-loi', f"trang chu loi ket noi: {e}")
     return []
+
+
+# P306: NGUON PHU khi vietlott.vn khong tra duoc gi (chan IP / timeout / 403 / 429).
+# xosominhngoc.net.vn/bingo18 liet ke cac ky da quay (khoi <article class="vkt-bingo18">:
+# "Mo thuong ... ngay dd/mm/yyyy", "Ky ve #id", 3 <li> so, "Tong 3 so: N"). Ky DANG QUAY
+# (so nhay ngau nhien, khong co dong "Tong 3 so") bi bo. Chi dung khi Vietlott khong co gi;
+# trang nay co luc tre hon Vietlott nhieu ky (03/12 14:28 van o #199134 trong khi Vietlott
+# da toi #199163) nen KHONG phai giai phap chinh — cach chinh la VIETLOTT_PROXY / mang khac.
+NGUON_PHU_URL = os.environ.get('NGUON_PHU_URL', 'https://xosominhngoc.net.vn/bingo18').strip()
+NGUON_PHU_NGHI = 60          # giay toi thieu giua 2 lan hoi nguon phu
+_NGUON_PHU = {'luc': 0.0}
+
+
+def parse_nguon_phu(html: str) -> list:
+    """HTML Minh Ngoc -> [{'draw_id','numbers','draw_date','total','size'}], bo ky dang quay
+    va ky khong khop (so ngoai 1-6, tong ghi tren trang khac tong 3 so)."""
+    soup = BeautifulSoup(html, 'lxml')
+    kq = []
+    for art in soup.select('article.vkt-bingo18'):
+        kv = art.select_one('a.vk-kyve b')
+        bong = art.select('ul.vk-bong li')
+        jp = art.select_one('p.vk-jp')
+        if not kv or len(bong) != 3 or not jp:
+            continue                                   # ky dang quay
+        m = re.search(r'#(\d+)', kv.get_text())
+        try:
+            nums = [int(b.get_text(strip=True)) for b in bong]
+        except ValueError:
+            continue
+        mt = re.search(r'T\S*ng 3 s\S*:\s*(\d+)', jp.get_text())
+        if not m or not all(1 <= n <= 6 for n in nums):
+            continue
+        if mt and int(mt.group(1)) != sum(nums):
+            logger.warning("Nguon phu: #%s tong ghi %s khac tong 3 so %d — bo qua", m.group(1), mt.group(1), sum(nums))
+            continue
+        ngay = None
+        md = re.search(r'(\d{2})/(\d{2})/(\d{4})', art.get_text(' '))
+        if md:
+            ngay = f"{md.group(3)}-{md.group(2)}-{md.group(1)}"
+        kq.append({'draw_id': int(m.group(1)), 'numbers': nums,
+                   'draw_date': ngay or datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                   'total': sum(nums), 'size': None})
+    return kq
+
+
+def fetch_nguon_phu() -> list:
+    """Ky da quay tu nguon phu; [] neu loi. Khong qua VIETLOTT_PROXY."""
+    try:
+        r = requests.get(NGUON_PHU_URL, headers=HEADERS, timeout=VL_TIMEOUT)
+        if r.status_code != 200:
+            logger.warning("Nguon phu HTTP %d", r.status_code)
+            return []
+        return parse_nguon_phu(r.text)
+    except Exception as e:
+        logger.warning("Nguon phu loi: %s", e)
+        return []
 
 
 LIMIT = 'LIMIT'   # P271: Vietlott trả 429 — KHÔNG phải "kỳ không tồn tại", phải thử lại sau
@@ -360,6 +428,17 @@ def get_new_since(last_id: int) -> list:
                 break
             next_id += 1
 
+    # P306: Vietlott khong tra duoc gi (trang chu rong/loi) va khong do duoc ky nao
+    # -> hoi nguon phu (toi da 1 lan/60s). Trang chu co ky nhung chua co ky moi la
+    # binh thuong, khong dung nguon phu.
+    if not polled and not results and time.time() - _NGUON_PHU['luc'] >= NGUON_PHU_NGHI:
+        _NGUON_PHU['luc'] = time.time()
+        phu = sorted((r for r in fetch_nguon_phu() if r['draw_id'] > last_id),
+                     key=lambda x: x['draw_id'])
+        if phu:
+            logger.warning("Vietlott khong tra loi -> NGUON PHU: %d ky moi #%d-#%d",
+                           len(phu), phu[0]['draw_id'], phu[-1]['draw_id'])
+            return phu
     return polled
 
 
