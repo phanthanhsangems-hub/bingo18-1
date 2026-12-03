@@ -205,9 +205,57 @@ def _bao_vietlott(loai: str, msg: str):
         _VL_BAO.update(loai=loai, luc=now)
 
 
+# P305: 03/12 vietlott.vn timeout (15s) lien tuc, watcher ket o #199134 hang gio, van
+# hoi lai moi 10s: moi vong ton ~45s cho timeout (homepage + 2 trang ky), phien HTTP cu
+# khong bao gio duoc lam moi, log van ghi "Khong co ky moi" nhu the Vietlott dang binh thuong.
+# Nay: (1) timeout ngan, tach connect/read; (2) dem loi MANG lien tiep -> lui dan nhip hoi
+# (10s -> toi da 120s), (3) tu lam moi phien HTTP sau vai loi, (4) loi mang tren trang ky
+# tra LIMIT (thu lai sau) thay vi None — truoc day timeout bi ghi vao danh sach
+# "Vietlott khong co" vinh vien (cung loi nhu P271 voi 429).
+VL_TIMEOUT = (6, 12)          # (ket noi, doc) giay
+LOI_MANG_LAM_MOI = 3          # tu lam moi phien HTTP sau ngan nay loi mang lien tiep
+CHO_TOI_DA = 120              # tran nhip hoi khi Vietlott chet, giay
+_VL_LOI = {'lien_tiep': 0, 'tu': 0.0}
+
+
+def _vl_loi_mang(e) -> None:
+    """Ghi 1 loi mang (timeout / mat ket noi). Du so lan thi lam moi phien HTTP."""
+    global _session
+    if _VL_LOI['lien_tiep'] == 0:
+        _VL_LOI['tu'] = time.time()
+    _VL_LOI['lien_tiep'] += 1
+    n = _VL_LOI['lien_tiep']
+    if n % LOI_MANG_LAM_MOI == 0:
+        try:
+            _session.close()
+        except Exception:
+            pass
+        _session = requests.Session()
+        _session.headers.update(HEADERS)
+        logger.warning("Vietlott: %d loi mang lien tiep (%s) — da lam moi phien HTTP", n, e)
+
+
+def _vl_ok() -> None:
+    """Vietlott tra loi (ke ca HTTP loi) = mang thong; xoa bo dem."""
+    if _VL_LOI['lien_tiep'] >= LOI_MANG_LAM_MOI:
+        logger.info("Vietlott: tro lai binh thuong sau %d loi mang (%d giay)",
+                    _VL_LOI['lien_tiep'], int(time.time() - _VL_LOI['tu']))
+    _VL_LOI['lien_tiep'] = 0
+
+
+def cho_sau_loi(n: int, co: int = None) -> float:
+    """Giay ngu truoc vong sau khi da co n loi mang lien tiep: 10s cho 2 loi dau, roi
+    gap doi moi loi (20, 40, 80), tran CHO_TOI_DA. Phai nho hon WATCHDOG_GIAY nhieu."""
+    co = FETCH_INTERVAL if co is None else co
+    if n < LOI_MANG_LAM_MOI:
+        return co
+    return min(co * 2 ** (n - LOI_MANG_LAM_MOI + 1), CHO_TOI_DA)
+
+
 def fetch_homepage() -> list:
     try:
-        r = _session.get(HOME_URL, timeout=15)
+        r = _session.get(HOME_URL, timeout=VL_TIMEOUT)
+        _vl_ok()
         if r.status_code == 200:
             kq = _parse_bingo18(r.text)
             if not kq:
@@ -216,6 +264,9 @@ def fetch_homepage() -> list:
             return kq
         _bao_vietlott(f'home-{r.status_code}', f"trang chu tra HTTP {r.status_code}"
                       + (" (bi gioi han toc do)" if r.status_code == 429 else ""))
+    except requests.exceptions.RequestException as e:
+        _vl_loi_mang(e)
+        _bao_vietlott('home-loi', f"trang chu loi ket noi (lan {_VL_LOI['lien_tiep']} lien tiep): {e}")
     except Exception as e:
         _bao_vietlott('home-loi', f"trang chu loi ket noi: {e}")
     return []
@@ -234,7 +285,8 @@ def fetch_detail(draw_id: int, tries: int = 3):
     url = f"{DETAIL_URL}?nocatche=1&id={draw_id:07d}"
     for lan in range(tries):
         try:
-            r = _session.get(url, timeout=15)
+            r = _session.get(url, timeout=VL_TIMEOUT)
+            _vl_ok()
             if r.status_code == 429:
                 logger.warning("Vietlott 429 khi hỏi #%d (lần %d/%d)", draw_id, lan + 1, tries)
                 if lan + 1 < tries:          # P290: lần cuối thì khỏi ngủ — chỉ làm treo vòng gọi
@@ -250,8 +302,13 @@ def fetch_detail(draw_id: int, tries: int = 3):
             else:
                 _bao_vietlott(f'detail-{r.status_code}', f"trang ky #{draw_id} tra HTTP {r.status_code}")
             return None
-        except Exception as e:
+        except requests.exceptions.RequestException as e:
+            # P305: timeout/mat ket noi KHONG phai "ky khong ton tai" -> LIMIT (thu lai sau)
+            _vl_loi_mang(e)
             _bao_vietlott('detail-loi', f"trang ky #{draw_id} loi ket noi: {e}")
+            return LIMIT
+        except Exception as e:
+            _bao_vietlott('detail-loi', f"trang ky #{draw_id} loi: {e}")
             return None
     return LIMIT
 
@@ -270,22 +327,26 @@ def get_new_since(last_id: int) -> list:
     Bước 2: nếu không thấy → poll tuần tự từng kỳ bằng fetch_detail
     """
     # Bước 1: homepage
+    n_loi_truoc = _VL_LOI['lien_tiep']
     results = fetch_homepage()
     new = [r for r in results if r['draw_id'] > last_id]
     if new:
         return sorted(new, key=lambda x: x['draw_id'])
 
     # Bước 2: poll detail từng kỳ (tối đa 5, dừng khi miss 2 liên tiếp)
+    # P305: trang chủ vừa lỗi mạng -> chỉ dò 1 kỳ (còn thông thì lần sau dò tiếp),
+    # khỏi chờ thêm 2 lần timeout mỗi vòng.
+    toi_da = 1 if _VL_LOI['lien_tiep'] > n_loi_truoc else 5
     polled = []
     next_id = last_id + 1
     consecutive_miss = 0
 
-    for _ in range(5):
+    for _ in range(toi_da):
         detail = fetch_detail(next_id)
         if detail == LIMIT:
             # P276: 'LIMIT' là chuỗi (truthy) — trước đây lọt vào nhánh dưới và
             # detail['numbers'] ném "string indices must be integers". Vòng sau thử lại.
-            logger.warning("Poll #%d: Vietlott đang giới hạn tốc độ (429) — để vòng sau", next_id)
+            logger.warning("Poll #%d: Vietlott giới hạn tốc độ (429) hoặc lỗi mạng — để vòng sau", next_id)
             break
         if detail:
             polled.append(detail)
@@ -1259,7 +1320,7 @@ def va_lo_hong_tu_vietlott(conn, khong_co: set, lookback: int = 300,
             draw = fetch_detail(draw_id, tries=1)
             if draw == LIMIT:               # P271: bị giới hạn — dừng vòng, KHÔNG blacklist
                 _VIETLOTT_NGHI[0] = time.time() + NGHI_SAU_429
-                logger.warning("vietlott-gaps: Vietlott 429 — nghỉ %d phút rồi hỏi lại "
+                logger.warning("vietlott-gaps: Vietlott 429/lỗi mạng — nghỉ %d phút rồi hỏi lại "
                                "(kỳ thiếu vẫn được bù từ GitHub)", NGHI_SAU_429 // 60)
                 break
             if draw and draw != LIMIT:
@@ -1640,6 +1701,12 @@ def mode_watch():
                     check_system_health_alert(conn, sh_alerted)
                     # triple/pair drought alert (GAN RA)
                     check_pair_triple_drought(conn, drought_alerted)
+            elif _VL_LOI['lien_tiep'] >= LOI_MANG_LAM_MOI:
+                # P305: đừng ghi "không có kỳ mới" khi thật ra Vietlott không trả lời
+                logger.warning("Vietlott không trả lời (%d lần liên tiếp, từ %s) — kẹt ở #%d, "
+                               "nhịp hỏi giãn ra %ds",
+                               _VL_LOI['lien_tiep'], time.strftime('%H:%M:%S', time.localtime(_VL_LOI['tu'])),
+                               last_id, cho_sau_loi(_VL_LOI['lien_tiep']))
             else:
                 logger.info(f"Không có kỳ mới (last=#{last_id})")
 
@@ -1724,7 +1791,7 @@ def mode_watch():
                 pass
             conn = None
 
-        time.sleep(FETCH_INTERVAL)
+        time.sleep(cho_sau_loi(_VL_LOI['lien_tiep']))
 
 
 def mode_backfill():
