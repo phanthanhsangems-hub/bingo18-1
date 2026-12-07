@@ -438,6 +438,8 @@ def get_new_since(last_id: int) -> list:
         if phu:
             logger.warning("Vietlott khong tra loi -> NGUON PHU: %d ky moi #%d-#%d",
                            len(phu), phu[0]['draw_id'], phu[-1]['draw_id'])
+            for r in phu:
+                r['nguon_du_lieu'] = 'phu'      # P307: tin Telegram ghi rõ lấy từ nguồn phụ
             return phu
     return polled
 
@@ -706,7 +708,22 @@ def doc_du_lieu_tin_ky(conn, dn: int) -> dict:
 _BO_NHO_KY = sau_bo.BoNhoKy()
 
 
-def soan_tin_ky(dn: int, nums, dl: dict):
+def dong_do_tre(tre, nguon_phu: bool = False) -> list:
+    """P307: dòng nói tin này gửi sau giờ quay bao lâu + có lấy từ nguồn phụ không.
+    tre = gio_ky.tre_tin(...) -> (giờ quay 'HH:MM', phút trễ) | None."""
+    dong = []
+    if tre:
+        gio, ph = tre
+        if ph > 2 * _DRAW_INTERVAL:
+            dong.append(f"⚠️ <b>TIN TRỄ {ph} phút</b> (~{ph // _DRAW_INTERVAL} kỳ) — kỳ quay lúc {gio}")
+        else:
+            dong.append(f"⏱ Kỳ quay {gio} · tin gửi sau {ph} phút")
+    if nguon_phu:
+        dong.append("⚠️ Lấy từ nguồn phụ (vietlott.vn không trả lời) — có thể trễ hơn Vietlott")
+    return dong
+
+
+def soan_tin_ky(dn: int, nums, dl: dict, tre=None, nguon_phu: bool = False):
     """Trả (HTML, info_ra_lai|None)."""
     bo = tuple(sorted(int(x) for x in nums))
     du = dl['du_doan']
@@ -721,6 +738,7 @@ def soan_tin_ky(dn: int, nums, dl: dict):
     else:
         dong.append(f"🎯 <b>KỲ #{dn}</b> — không có dự đoán cho kỳ này")
         dong.append(f"Kết quả <b>{_mo_ta(bo)}</b>")
+    dong.extend(dong_do_tre(tre, nguon_phu))     # P307
     if len(set(bo)) == 1:
         dong.insert(0, f"🎰🎰🎰 <b>TRIPLE {bo[0]}-{bo[0]}-{bo[0]}</b> (1/36 ≈ 2,8%/kỳ) 🎰🎰🎰")
     info = lap_lai.ra_lai_cua_ky(dl['ky'], dn)
@@ -749,6 +767,60 @@ def _ghi_nhat_ky_tin(conn, muc: list):
             conn.rollback()
         except Exception:
             pass
+
+
+# ══════════════════════════════════════════════════════════════
+#  CẢNH BÁO KẸT (P307): trong giờ quay mà quá CANH_BAO_KET_PHUT phút không có kỳ mới
+#  thì NÓI RA bằng Telegram (trước đây chỉ ghi sync.log — watcher chạy ẩn, không ai
+#  đọc, tin kỳ đến trễ 2-3 kỳ mà không biết vì sao). Chỉ dùng bộ nhớ trong tiến trình,
+#  nên vẫn báo được khi Supabase chết.
+# ══════════════════════════════════════════════════════════════
+CANH_BAO_KET_PHUT = int(os.environ.get('CANH_BAO_KET_PHUT') or 10)   # 1 kỳ = 6 phút + dung sai
+BAO_LAI_KET_PHUT  = 30                                                # còn kẹt: nhắc lại mỗi 30 phút
+
+
+def _gio_vn(t) -> str:
+    return (t + gio_ky.LECH_VN).strftime('%H:%M')
+
+
+def tao_trang_thai_ket(bay_gio=None) -> dict:
+    return {'co_ky_luc': bay_gio or datetime.now(timezone.utc).replace(tzinfo=None),
+            'bao_luc': None, 'da_bao': False, 'last_id': None}
+
+
+def canh_bao_ket_ky(ket: dict, bay_gio=None) -> bool:
+    """Gọi mỗi vòng watcher. True nếu vừa gửi cảnh báo."""
+    now = bay_gio or datetime.now(timezone.utc).replace(tzinfo=None)
+    phut = gio_ky.phut_khong_co_ky(now, ket['co_ky_luc'])
+    if phut < CANH_BAO_KET_PHUT:
+        return False
+    if ket['bao_luc'] and (now - ket['bao_luc']).total_seconds() < BAO_LAI_KET_PHUT * 60:
+        return False
+    dong = [f"⚠️ <b>Chưa có kỳ mới {phut} phút</b>"
+            + (f" (kẹt ở #{ket['last_id']})" if ket.get('last_id') else '')
+            + f" — kỳ nào cũng cách nhau 6 phút, đã lỡ ~{phut // _DRAW_INTERVAL} kỳ"]
+    n = _VL_LOI['lien_tiep']
+    if n >= LOI_MANG_LAM_MOI:
+        tu = datetime.fromtimestamp(_VL_LOI['tu'], timezone.utc).replace(tzinfo=None)
+        dong.append(f"vietlott.vn không trả lời {n} lần liên tiếp (từ {_gio_vn(tu)}) — nhiều khả năng "
+                    f"IP nhà bị chặn / mạng lỗi. Có thể đặt VIETLOTT_PROXY trong .env.")
+    else:
+        dong.append("vietlott.vn vẫn trả lời nhưng chưa thấy kỳ mới (Vietlott đăng chậm, hoặc "
+                    "watcher đang bận).")
+    if _tg_html('\n'.join(dong)):
+        ket['bao_luc'] = now
+        ket['da_bao'] = True
+        return True
+    return False
+
+
+def ghi_nhan_co_ky(ket: dict, dn, bay_gio=None) -> None:
+    """Gọi khi vừa chèn được kỳ mới: báo hết kẹt (nếu đã báo kẹt) rồi đặt lại mốc."""
+    now = bay_gio or datetime.now(timezone.utc).replace(tzinfo=None)
+    if ket.get('da_bao'):
+        phut = gio_ky.phut_khong_co_ky(now, ket['co_ky_luc'])
+        _tg_html(f"✅ <b>Đã có kỳ mới #{dn}</b> sau {phut} phút kẹt — watcher chạy lại bình thường.")
+    ket.update(co_ky_luc=now, bao_luc=None, da_bao=False, last_id=dn)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -811,9 +883,11 @@ def gui_tin_ky(conn, draw: dict, nguon: str = 'watcher') -> bool:
     vẫn gửi tin tối thiểu (kết quả) chứ không im lặng."""
     dn = int(draw['draw_id'])
     info = None
+    tre = gio_ky.tre_tin(dn, datetime.now(timezone.utc).replace(tzinfo=None))      # P307
+    phu = draw.get('nguon_du_lieu') == 'phu'
     try:
         dl = doc_du_lieu_tin_ky(conn, dn)
-        tin, info = soan_tin_ky(dn, draw['numbers'], dl)
+        tin, info = soan_tin_ky(dn, draw['numbers'], dl, tre=tre, nguon_phu=phu)
     except Exception as e:
         logger.warning("tin ky #%s: khong soan duoc (%s) — gui tin toi thieu", dn, e)
         try:
@@ -821,7 +895,7 @@ def gui_tin_ky(conn, draw: dict, nguon: str = 'watcher') -> bool:
         except Exception:
             pass
         nums = sorted(int(x) for x in draw['numbers'])
-        tin = f"🎯 <b>KỲ #{dn}</b>\nKết quả <b>{_mo_ta(nums)}</b>"
+        tin = '\n'.join([f"🎯 <b>KỲ #{dn}</b>", f"Kết quả <b>{_mo_ta(nums)}</b>"] + dong_do_tre(tre, phu))
     ok = _tg_html(tin)
     if not ok:
         _xep_tin_cho(tin, dn, info, nguon)
@@ -1731,13 +1805,19 @@ def mode_watch():
     conn = None  # persistent connection — reconnect only on error
 
     _loi_xt = 0   # so lan loi xac thuc DB lien tiep (lui dan, xem khoi except)
+    ket = tao_trang_thai_ket()     # P307: canh bao khi qua lau khong co ky moi
     while True:
         _NHIP[0] = time.time()
+        try:
+            canh_bao_ket_ky(ket)   # P307: chi dung bo nho trong, chay duoc ca khi DB chet
+        except Exception as e:
+            logger.warning("canh bao ket: %s", e)
         try:
             if conn is None:
                 conn = get_conn()
                 _loi_xt = 0
             last_id = get_last_draw_id(conn)
+            ket['last_id'] = last_id
             new     = get_new_since(last_id)
 
             thu_gui_lai_tin_cho(conn)   # P263: tin hỏng từ vòng trước
@@ -1765,6 +1845,7 @@ def mode_watch():
 
                 # Trigger prediction + announce sau khi có kỳ mới (non-blocking)
                 if inserted > 0:
+                    ghi_nhan_co_ky(ket, last_inserted_id)     # P307
                     threading.Thread(target=trigger_prediction, daemon=True).start()
                     # P260: tin mỗi kỳ — dự đoán kỳ tới đã có sẵn trong DB từ chu kỳ
                     # trước (hệ thống dự đoán trước 2 kỳ), nên không cần chờ trigger.

@@ -192,3 +192,43 @@ def giay_toi_gio_quay(dn: int, bay_gio_vn) -> float:
     """Số giây từ bay_gio_vn (giờ VN, naive) tới giờ quay theo lịch của kỳ dn (âm = đã quay)."""
     gio_vn = gio_lich(dn, NGAY_MOC + timedelta(days=khoi(dn))) + LECH_VN
     return (gio_vn - bay_gio_vn).total_seconds()
+
+
+# ── P307: ĐỘ TRỄ CỦA TIN / CẢNH BÁO KẸT ─────────────────────────────────────
+# 07/12 người dùng thấy tin Telegram trễ 2-3 kỳ so với Vietlott nhưng tin không nói
+# trễ bao lâu hay vì sao. Lịch quay cố định cho biết giờ quay của kỳ -> so với giờ
+# gửi tin là ra độ trễ; nguồn phụ và "không có kỳ mới" được nói ra thay vì chỉ ghi log.
+GIO_MO_VN = GIO_KY_DAU_VN          # 06:06 — kỳ đầu ngày
+GIO_DONG_VN = 22                   # sau 22:00 VN không còn kỳ nào (kỳ cuối 21:54)
+TRE_BINH_THUONG_PHUT = 2           # watcher hỏi mỗi 10 giây: trễ 0-2 phút là bình thường
+
+
+def tre_tin(dn: int, bay_gio_utc):
+    """(giờ quay theo lịch dạng 'HH:MM' giờ VN, số phút trễ) của kỳ dn tại bay_gio_utc
+    (datetime UTC naive). None nếu lịch không áp dụng được (kỳ cũ hơn neo, hoặc giờ
+    quay lệch xa bay_gio_utc quá 1 ngày / nằm ở tương lai — neo hỏng, đừng nói bậy)."""
+    if dn is None or dn < KY_HIEU_LUC:
+        return None
+    try:
+        bay_gio_vn = bay_gio_utc.replace(tzinfo=None) + LECH_VN
+        giay = giay_toi_gio_quay(dn, bay_gio_vn)
+        gio_quay = bay_gio_vn + timedelta(seconds=giay)
+    except Exception:
+        return None
+    tre = -giay / 60.0
+    if tre < -TRE_BINH_THUONG_PHUT or tre > 24 * 60:
+        return None
+    return gio_quay.strftime('%H:%M'), max(0, int(round(tre)))
+
+
+def phut_khong_co_ky(bay_gio_utc, co_ky_luc_utc) -> int:
+    """Số phút ĐANG trong giờ quay (06:06-22:00 VN) mà chưa có kỳ mới kể từ co_ky_luc_utc.
+    Ngoài giờ quay = 0 (game nghỉ, không có gì để chờ). Mốc bắt đầu đếm không sớm hơn
+    06:06 hôm nay, để sáng sớm không bị tính cả đêm."""
+    bay_gio_utc = bay_gio_utc.replace(tzinfo=None)
+    vn = bay_gio_utc + LECH_VN
+    mo = vn.replace(hour=GIO_MO_VN[0], minute=GIO_MO_VN[1], second=0, microsecond=0)
+    if vn < mo or vn.hour >= GIO_DONG_VN:
+        return 0
+    moc = max(co_ky_luc_utc.replace(tzinfo=None), mo - LECH_VN)
+    return max(0, int((bay_gio_utc - moc).total_seconds() // 60))
