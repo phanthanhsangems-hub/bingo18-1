@@ -63,3 +63,6 @@ jobs:
           python test_tam_dung_cloud.py
           python test_sau_bo.py
           python test_gui_thong_ke.py
+          python test_tin_tre.py
+          python test_lien_tiep.py
+          python test_giam_sat.py

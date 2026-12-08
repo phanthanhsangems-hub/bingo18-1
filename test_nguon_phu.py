@@ -1,5 +1,6 @@
 """P306: nguon phu Minh Ngoc khi Vietlott khong tra loi + VIETLOTT_PROXY."""
 import os, sys
+from datetime import datetime
 from unittest import mock
 os.environ.setdefault('DATABASE_URL', '')
 os.environ.pop('VIETLOTT_PROXY', None)
@@ -46,23 +47,24 @@ with mock.patch('requests.get', side_effect=requests.exceptions.ReadTimeout('x')
 
 print("=== 3. get_new_since dung nguon phu dung luc ===")
 phu = [{'draw_id': 199134, 'numbers': [6, 2, 3]}, {'draw_id': 199135, 'numbers': [1, 4, 4]}, {'draw_id': 199136, 'numbers': [2, 2, 2]}]
+NGOAI_GIO = datetime(2026, 12, 8, 16, 0)   # 23:00 VN: game nghi, lich khong doi ky nao (P308)
 def chay(home, detail, last=199134, nghi=0.0):
     S._NGUON_PHU['luc'] = nghi
     with mock.patch.object(S, 'fetch_homepage', return_value=home), \
          mock.patch.object(S, 'fetch_detail', return_value=detail), \
          mock.patch.object(S, 'fetch_nguon_phu', return_value=phu) as fp:
-        return S.get_new_since(last), fp
+        return S.get_new_since(last, bay_gio_utc=NGOAI_GIO), fp
 kq, fp = chay([], None)
 kiem("Vietlott rong -> lay ky MOI hon last_id tu nguon phu", [r['draw_id'] for r in kq] == [199135, 199136] and fp.call_count == 1, (kq, fp.call_count))
 kq, fp = chay([{'draw_id': 199134}], None)
 kiem("Vietlott co ky nhung chua co ky moi -> KHONG dung nguon phu", kq == [] and fp.call_count == 0, fp.call_count)
-kq, fp = chay([{'draw_id': 199140, 'numbers': [1, 1, 1]}], None)
-kiem("Vietlott co ky moi -> dung Vietlott", [r['draw_id'] for r in kq] == [199140] and fp.call_count == 0)
+kq, fp = chay([{'draw_id': 199135, 'numbers': [1, 1, 1]}], None)
+kiem("Vietlott co ky moi -> dung Vietlott", [r['draw_id'] for r in kq] == [199135] and fp.call_count == 0)
 S._NGUON_PHU['luc'] = 0.0
 with mock.patch.object(S, 'fetch_homepage', return_value=[]), \
      mock.patch.object(S, 'fetch_detail', side_effect=[{'draw_id': 199135, 'numbers': [1, 2, 3]}, None, None]), \
      mock.patch.object(S, 'fetch_nguon_phu', return_value=phu) as fp:
-    kq = S.get_new_since(199134)
+    kq = S.get_new_since(199134, bay_gio_utc=NGOAI_GIO)
 kiem("trang chu loi nhung trang ky do duoc -> dung trang ky, khong nguon phu", len(kq) == 1 and fp.call_count == 0, (kq, fp.call_count))
 kq, fp = chay([], None, nghi=S.time.time())
 kiem("hoi nguon phu toi da 1 lan/60s", kq == [] and fp.call_count == 0)

@@ -61,3 +61,9 @@ screenshots_auto/
 watcher_restart.log
 !scripts/start_watcher.bat
 tin_cho_gui.json
+
+# P308: file chay cua watcher + giam sat
+watcher_nhip.json
+watcher_nhip.json.tmp
+giam_sat_trang_thai.json
+watcher_tat.flag
