@@ -69,7 +69,8 @@ class Conn:
     def rollback(s): pass
 S._VIETLOTT_NGHI[0] = 0.0
 khong_co = set()
-with mock.patch.object(S, 'fetch_detail', return_value=S.LIMIT) as fd:
+with mock.patch.object(S, 'fetch_detail', return_value=S.LIMIT) as fd, \
+     mock.patch.object(S, 'fetch_nguon_phu', return_value=[]):
     kq1 = S.va_lo_hong_tu_vietlott(Conn(), khong_co)
     kq2 = S.va_lo_hong_tu_vietlott(Conn(), khong_co)
 kiem("lan 1 tra [] va khong blacklist", kq1 == [] and not khong_co, (kq1, khong_co))

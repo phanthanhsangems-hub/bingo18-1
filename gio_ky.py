@@ -232,3 +232,37 @@ def phut_khong_co_ky(bay_gio_utc, co_ky_luc_utc) -> int:
         return 0
     moc = max(co_ky_luc_utc.replace(tzinfo=None), mo - LECH_VN)
     return max(0, int((bay_gio_utc - moc).total_seconds() // 60))
+
+
+# ── P308: KỲ LẼ RA ĐÃ CÓ THEO LỊCH ──────────────────────────────────────────
+# 08/12 DB đứng ở #199961 (14:54) từ 14:54 tới ít nhất 15:36 (7 kỳ) mà watcher chỉ ghi
+# "Không có kỳ mới": trang chủ Vietlott vẫn trả 200 nên nguồn phụ không được gọi. Lịch quay
+# cố định cho biết kỳ nào lẽ ra đã có; DB thiếu kỳ đó quá `tre_phut` thì coi là "Vietlott
+# sống nhưng cũ" và hỏi nguồn phụ.
+TRE_NGUON_CU_PHUT = 8          # kỳ quay xong quá ngần này phút mà chưa thấy -> nguồn cũ
+
+
+def trong_gio_quay(bay_gio_utc) -> bool:
+    """06:06 <= giờ VN < 22:00 (kỳ cuối 21:54)."""
+    vn = bay_gio_utc.replace(tzinfo=None) + LECH_VN
+    mo = vn.replace(hour=GIO_KY_DAU_VN[0], minute=GIO_KY_DAU_VN[1], second=0, microsecond=0)
+    return mo <= vn and vn.hour < 22
+
+
+def ky_nen_co(bay_gio_utc, tre_phut: int = TRE_NGUON_CU_PHUT):
+    """Số kỳ MỚI NHẤT lẽ ra đã quay xong từ `tre_phut` phút trước theo lịch cố định.
+    None nếu ngoài giờ quay hoặc kỳ tính ra nằm trước neo lịch (KY_HIEU_LUC)."""
+    bay_gio_utc = bay_gio_utc.replace(tzinfo=None)
+    if not trong_gio_quay(bay_gio_utc):
+        return None
+    vn = bay_gio_utc + LECH_VN - timedelta(minutes=tre_phut)
+    dn = ky_sap_quay(vn) - 1
+    return dn if dn >= KY_HIEU_LUC else None
+
+
+def so_ky_tre(bay_gio_utc, cuoi, tre_phut: int = TRE_NGUON_CU_PHUT) -> int:
+    """Số kỳ DB đang thiếu so với lịch (0 nếu không biết / ngoài giờ)."""
+    nen = ky_nen_co(bay_gio_utc, tre_phut)
+    if nen is None or not cuoi:
+        return 0
+    return max(0, nen - int(cuoi))

@@ -1,0 +1,70 @@
+name: Giám sát độ trễ kỳ (ngoài máy nhà)
+
+# P308: lớp cảnh báo THỨ HAI, độc lập với máy nhà. 08/12 DB đứng ở #199961 từ 14:54 mà không
+# ai biết: watcher (và app trên máy nhà) là thứ báo cảnh báo, nên khi máy nhà tắt / mất mạng
+# thì không ai báo. Workflow này chạy trên GitHub, đọc /api/health của Cloud Run (công khai,
+# không cần secret, tính theo giờ ghi kỳ mới nhất trong DB) và:
+#   1. luôn làm job ĐỎ khi trễ >= NGUONG phút trong giờ quay -> GitHub gửi email "workflow failed"
+#   2. gửi Telegram nếu repo có secret TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID (cần tự thêm;
+#      Settings > Secrets and variables > Actions). Chỉ nhắn khi trễ ở các mốc 20/60/120 phút để
+#      không dội tin (không có trạng thái giữa các lần chạy).
+# Lưu ý: GitHub bóp lịch cron (đo 07/2026: chỉ ~5% số lần đặt) nên đây là lưới an toàn,
+# không thay cho scripts\giam_sat_watcher.bat trên máy nhà.
+on:
+  schedule:
+    - cron: '*/10 23,0-14 * * *'     # = 06:00-21:59 giờ VN
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  do-tre:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Đọc độ trễ và cảnh báo
+        env:
+          BASE: https://bingo18-633959711537.asia-southeast1.run.app
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NGUONG: '20'
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, sys, urllib.request, urllib.parse, datetime
+          vn = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=7)
+          print("Bay gio:", vn.strftime("%F %T"), "VN")
+          if vn.hour < 6 or vn.hour >= 22 or (vn.hour == 6 and vn.minute < 20):
+              print("Ngoai gio quay (hoac moi mo 06:06) - bo qua"); sys.exit(0)
+          try:
+              with urllib.request.urlopen(os.environ["BASE"] + "/api/health", timeout=60) as r:
+                  h = json.load(r)
+          except Exception as e:
+              print("Khong doc duoc /api/health:", e)      # Cloud Run co the dang khoi dong lanh
+              sys.exit(0)
+          sync = (h.get("components") or {}).get("sync") or {}
+          lag = sync.get("lag_minutes")
+          print("DB:", (h.get("components") or {}).get("database"), "| sync:", sync)
+          if lag is None:
+              print("Khong co lag_minutes"); sys.exit(0)
+          nguong = float(os.environ["NGUONG"])
+          if lag < nguong:
+              print(f"OK: ky moi nhat cach {lag} phut"); sys.exit(0)
+          ky = sync.get("last_draw_number")
+          thieu = int(lag // 6)
+          msg = (f"🚨 DB đứng: kỳ mới nhất #{ky} cách đây {round(lag)} phút (~{thieu} kỳ chưa vào). "
+                 f"Kiểm tra máy nhà: scripts\\trang_thai.bat. ({vn:%H:%M} VN)")
+          print(msg)
+          tok, chat = os.environ.get("TG_TOKEN"), os.environ.get("TG_CHAT")
+          moc = any(a <= lag < a + 12 for a in (20, 60, 120))
+          if tok and chat and moc:
+              try:
+                  data = urllib.parse.urlencode({"chat_id": chat, "text": msg}).encode()
+                  urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage", data, timeout=15)
+                  print("Da gui Telegram")
+              except Exception as e:
+                  print("Gui Telegram loi:", type(e).__name__)
+          elif not (tok and chat):
+              print("Chua co secret TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID - chi lam job do")
+          sys.exit(1)       # job do -> GitHub gui email
+          PYEOF

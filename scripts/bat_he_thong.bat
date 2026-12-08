@@ -12,6 +12,8 @@ if errorlevel 1 (
   start "Bingo18 App" "%~dp0chay_app_may.bat"
   echo [BAT] Da mo app - cua so "Bingo18 App", de nguyen dung dong.
 )
+REM P308: bat lai thi xoa co "tat co chu dich" cua giam sat
+if exist "%~dp0..\watcher_tat.flag" del "%~dp0..\watcher_tat.flag"
 call "%~dp0dem_tien_trinh.bat" sync_to_supabase
 if errorlevel 1 (
   echo [BAT] Watcher dang chay roi - khong mo them.

@@ -12,6 +12,10 @@ Hệ thống ML dự đoán kết quả xổ số Bingo18 với real-time learni
 - **Bật / tắt / xem hệ thống trên máy nhà** (CMD hoặc PowerShell, trong thư mục bingo18):
   `scripts\bat_he_thong.bat` · `scripts\tat_he_thong.bat [app|watcher]` · `scripts\trang_thai.bat`.
   Tắt theo dòng lệnh (cửa sổ vòng lặp .bat trước, rồi Python) — không bao giờ `taskkill /IM python.exe`.
+- **Giám sát watcher (P308):** `scripts\giam_sat_watcher.bat` (tác vụ `Bingo18GiamSat`, 5 phút/lần, cài bởi
+  `cai_dat_may.bat`) đọc `watcher_nhip.json` — watcher chết/treo/30 phút không có kỳ trong giờ quay thì tắt đúng PID,
+  bật lại `start_watcher.bat`, báo Telegram. `scripts\tat_he_thong.bat` tạo `watcher_tat.flag` (giám sát không bật lại).
+  Vòng dò kỳ chỉ nhận kỳ LIÊN TIẾP (`chon_ky_lien_tiep`); Vietlott trả trang cũ → nguồn phụ theo lịch (`gio_ky.ky_nen_co`).
 - Người dùng hay gõ trong **PowerShell** (dấu nhắc `PS`): `start "x" file.bat` và `powershell -c "...$_..."`
   KHÔNG chạy ở đó — đưa lệnh dạng file .bat hoặc lệnh PowerShell thuần.
 - Terminal: CMD or PowerShell (NOT bash/Linux syntax)

@@ -82,6 +82,39 @@ DB_CONFIG = {
 # chay tay thi chi ghi loi, khong tu tat.
 WATCHDOG_GIAY = 1200
 _NHIP = [time.time()]
+# P308: vong lap van chay nhung KHONG co ky moi qua lau trong gio quay (Vietlott tra trang cu,
+# phien HTTP hong...) -> chi watchdog "dung vong" khong bat duoc. Nay thoat sau ngan nay giay
+# de start_watcher.bat chay lai (phien moi, trang thai moi). Dem tu luc tien trinh khoi dong,
+# nen toi da 1 lan/30 phut — khong quay vong khi Vietlott chet that.
+KHONG_KY_THOAT_GIAY = 1800
+_NHIP_KY = [time.time()]        # luc cuoi cung chen duoc ky moi (hoac luc khoi dong)
+
+# P308: file nhip tim cho scripts\giam_sat_watcher (tac vu Windows 5 phut/lan): watcher chet
+# han / treo khong tu chay lai duoc thi giam sat bat lai va bao Telegram.
+NHIP_FILE = os.environ.get('WATCHER_NHIP_FILE') or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), 'watcher_nhip.json')
+
+
+def ghi_nhip(ky_cuoi=None, ky_moi_luc=None, file: str = None) -> None:
+    """Ghi {pid, luc, ky_cuoi, ky_moi_luc} (epoch giay) — nguyen tu, loi thi bo qua."""
+    f = file or NHIP_FILE
+    try:
+        tmp = f + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump({'pid': os.getpid(), 'luc': time.time(), 'ky_cuoi': ky_cuoi,
+                       'ky_moi_luc': ky_moi_luc if ky_moi_luc is not None else _NHIP_KY[0]}, fh)
+        os.replace(tmp, f)
+    except Exception as e:
+        logger.debug("ghi nhip: %s", e)
+
+
+def doc_nhip(file: str = None):
+    try:
+        with open(file or NHIP_FILE, encoding='utf-8') as fh:
+            v = json.load(fh)
+        return v if isinstance(v, dict) else None
+    except Exception:
+        return None
 
 
 def _canh_gac():
@@ -89,6 +122,15 @@ def _canh_gac():
         time.sleep(30)
         tre = time.time() - _NHIP[0]
         if tre <= WATCHDOG_GIAY:
+            # P308: vong van chay nhung khong co ky moi qua lau trong gio quay
+            # (phut_khong_co_ky: chi tinh trong gio quay va khong som hon 06:06 hom nay)
+            ky_tre = gio_ky.phut_khong_co_ky(datetime.now(timezone.utc).replace(tzinfo=None),
+                                             datetime.fromtimestamp(_NHIP_KY[0], timezone.utc).replace(tzinfo=None)) * 60
+            if ky_tre > KHONG_KY_THOAT_GIAY and os.environ.get('BINGO_WATCHDOG') == '1':
+                logger.error("WATCHDOG: %d phut khong co ky moi trong gio quay — thoat de start_watcher.bat "
+                             "chay lai (phien moi)", ky_tre // 60)
+                logging.shutdown()
+                os._exit(75)
             continue
         if os.environ.get('BINGO_WATCHDOG') == '1':
             logger.error("WATCHDOG: vong lap watch dung %d phut — thoat de start_watcher.bat chay lai", tre // 60)
@@ -97,6 +139,8 @@ def _canh_gac():
         logger.error("WATCHDOG: vong lap watch dung %d phut — dong cua so nay va chay lai "
                      "(nen chay bang scripts\\start_watcher.bat de tu khoi dong lai)", tre // 60)
         _NHIP[0] = time.time()      # khong bao lai moi 30s
+
+
 TABLE          = '"public"."draw_history"'
 FETCH_INTERVAL = 10   # giây
 
@@ -388,60 +432,150 @@ def get_latest() -> dict | None:
     return max(results, key=lambda x: x['draw_id'])
 
 
-def get_new_since(last_id: int) -> list:
-    """
-    Lấy kỳ mới hơn last_id.
-    Bước 1: thử homepage (nhanh, HTML tĩnh)
-    Bước 2: nếu không thấy → poll tuần tự từng kỳ bằng fetch_detail
-    """
-    # Bước 1: homepage
-    n_loi_truoc = _VL_LOI['lien_tiep']
-    results = fetch_homepage()
-    new = [r for r in results if r['draw_id'] > last_id]
-    if new:
-        return sorted(new, key=lambda x: x['draw_id'])
+# P308: KHONG NHAY QUA KY LO. Truoc day vong do tung ky coi "chua co" roi di tiep, ky sau
+# co thi lay luon -> ky bi lo (08/12 #199957) khong bao gio duoc hoi lai o vong live (DB
+# da len #199958) va khong co tin ky. Nay chi nhan cac ky LIEN TIEP tu last_id+1; thieu ky
+# nao thi hoi dung ky do, chua co thi DUNG (vong sau hoi lai). Cho toi da GAP_CHO_GIAY roi
+# moi bo qua ky do — de mot ky Vietlott that su khong co (vd #180152) khong chan watcher mai
+# mai; ky bo qua se duoc bu sau boi va_lo_hong_tu_vietlott / fill_gaps.
+GAP_CHO_GIAY = 180
+VA_LO_HONG_GIAY = 120           # watcher kiem tra lo hong trong DB moi 2 phut (chi 1 SELECT neu khong thieu)
+HOI_TOI_DA_MOI_VONG = 8        # so lan hoi trang ky rieng le moi vong (moi lan toi da ~18s)
+_KY_LO = {}                    # draw_id -> thoi diem dau tien thay thieu
 
-    # Bước 2: poll detail từng kỳ (tối đa 5, dừng khi miss 2 liên tiếp)
-    # P305: trang chủ vừa lỗi mạng -> chỉ dò 1 kỳ (còn thông thì lần sau dò tiếp),
-    # khỏi chờ thêm 2 lần timeout mỗi vòng.
-    toi_da = 1 if _VL_LOI['lien_tiep'] > n_loi_truoc else 5
-    polled = []
-    next_id = last_id + 1
-    consecutive_miss = 0
 
-    for _ in range(toi_da):
-        detail = fetch_detail(next_id)
-        if detail == LIMIT:
-            # P276: 'LIMIT' là chuỗi (truthy) — trước đây lọt vào nhánh dưới và
-            # detail['numbers'] ném "string indices must be integers". Vòng sau thử lại.
-            logger.warning("Poll #%d: Vietlott giới hạn tốc độ (429) hoặc lỗi mạng — để vòng sau", next_id)
-            break
-        if detail:
-            polled.append(detail)
-            logger.info(f"Poll ✅ #{next_id}: {detail['numbers']}")
-            next_id += 1
-            consecutive_miss = 0
-        else:
-            consecutive_miss += 1
-            logger.debug(f"Poll ⏳ #{next_id}: chưa có (miss={consecutive_miss})")
-            if consecutive_miss >= 2:
+def chon_ky_lien_tiep(last_id: int, co: dict, lay_ky, now: float = None,
+                      cho: dict = None, toi_da: int = 30, hoi_toi_da: int = HOI_TOI_DA_MOI_VONG) -> list:
+    """Cac ky LIEN TIEP last_id+1, last_id+2, ... theo thu tu.
+    co: {draw_id: draw} da doc duoc (trang chu / nguon phu).
+    lay_ky(id) -> draw | None (khong co) | LIMIT (loi mang/429); chi goi cho ky khong co trong `co`.
+    Dung o ky dau tien khong lay duoc; ky do bi bo qua chi khi da cho >= GAP_CHO_GIAY va
+    ky ngay sau no co that."""
+    cho = _KY_LO if cho is None else cho
+    now = time.time() if now is None else now
+    out = []
+    hoi = 0
+    i = last_id + 1
+    while len(out) < toi_da:
+        d = co.get(i)
+        if d is None:
+            if hoi >= hoi_toi_da:
                 break
-            next_id += 1
+            hoi += 1
+            d = lay_ky(i)
+            if d == LIMIT:
+                logger.warning("Poll #%d: Vietlott giới hạn tốc độ (429) hoặc lỗi mạng — để vòng sau", i)
+                break
+        if d:
+            cho.pop(i, None)
+            out.append(d)
+            logger.info("Poll ✅ #%d: %s", i, d['numbers'])
+            i += 1
+            continue
+        # ky i chua co
+        dau = cho.setdefault(i, now)
+        if now - dau < GAP_CHO_GIAY:
+            logger.debug("Poll ⏳ #%d: chưa có (chờ %ds)", i, int(now - dau))
+            break
+        ke = co.get(i + 1)
+        if ke is None and hoi < hoi_toi_da:
+            hoi += 1
+            ke = lay_ky(i + 1)
+        if ke and ke != LIMIT:
+            logger.warning("Bỏ qua kỳ #%d: nguồn không có sau %ds trong khi #%d đã có — sẽ bù sau",
+                           i, int(now - dau), i + 1)
+            cho.pop(i, None)
+            co[i + 1] = ke
+            i += 1
+            continue
+        break
+    for k in [k for k in cho if k <= last_id]:
+        cho.pop(k, None)
+    return out
 
-    # P306: Vietlott khong tra duoc gi (trang chu rong/loi) va khong do duoc ky nao
-    # -> hoi nguon phu (toi da 1 lan/60s). Trang chu co ky nhung chua co ky moi la
-    # binh thuong, khong dung nguon phu.
-    if not polled and not results and time.time() - _NGUON_PHU['luc'] >= NGUON_PHU_NGHI:
+
+# P308: ky Vietlott chua dang nhung nguon phu da dang — nho de DOI CHIEU khi Vietlott
+# song lai (nguon phu co luc tre/sai). {draw_id: [3 so]}
+_TU_NGUON_PHU = {}
+_HOME_GAN_NHAT = {'luc': 0.0, 'ky': {}}
+
+
+def get_new_since(last_id: int, bay_gio_utc=None) -> list:
+    """
+    Lấy các kỳ mới liền sau last_id (P308: chỉ nhận kỳ LIÊN TIẾP, không nhảy qua kỳ lỡ).
+    Bước 1: trang chủ Vietlott. Bước 2: hỏi từng trang kỳ cho kỳ còn thiếu.
+    Bước 3 (P306/P308): Vietlott không trả gì, HOẶC trả trang cũ (theo lịch quay lẽ ra đã
+    có kỳ mới quá TRE_NGUON_CU_PHUT phút) -> hỏi nguồn phụ.
+    """
+    results = fetch_homepage()
+    if results:
+        _HOME_GAN_NHAT.update(luc=time.time(), ky={r['draw_id']: sorted(r.get('numbers') or []) for r in results if r.get('draw_id')})
+    co = {r['draw_id']: r for r in results if r.get('draw_id')}
+    # P305: Vietlott dang loi mang -> chi hoi toi da 1 trang ky/vong (khoi cho them timeout)
+    n_loi = _VL_LOI['lien_tiep']
+    new = chon_ky_lien_tiep(last_id, co, fetch_detail, hoi_toi_da=1 if n_loi else HOI_TOI_DA_MOI_VONG)
+    if new:
+        return new
+
+    now_utc = bay_gio_utc or datetime.now(timezone.utc).replace(tzinfo=None)
+    het_tin = not results
+    # Vietlott song nhung cu: theo lich le ra da co ky moi tu lau (kể cả khi DB chi thieu 1 ky)
+    cu = (not het_tin) and gio_ky.so_ky_tre(now_utc, last_id) >= 1
+    if (het_tin or cu) and time.time() - _NGUON_PHU['luc'] >= NGUON_PHU_NGHI:
         _NGUON_PHU['luc'] = time.time()
-        phu = sorted((r for r in fetch_nguon_phu() if r['draw_id'] > last_id),
-                     key=lambda x: x['draw_id'])
+        phu_co = {r['draw_id']: r for r in fetch_nguon_phu()}
+        phu = chon_ky_lien_tiep(last_id, phu_co, lambda i: None)
         if phu:
-            logger.warning("Vietlott khong tra loi -> NGUON PHU: %d ky moi #%d-#%d",
+            logger.warning("%s -> NGUON PHU: %d ky moi #%d-#%d",
+                           "Vietlott khong tra loi" if het_tin else
+                           "Vietlott tra trang cu (theo lich da co ky moi tu >%d phut)" % gio_ky.TRE_NGUON_CU_PHUT,
                            len(phu), phu[0]['draw_id'], phu[-1]['draw_id'])
             for r in phu:
                 r['nguon_du_lieu'] = 'phu'      # P307: tin Telegram ghi rõ lấy từ nguồn phụ
+                _TU_NGUON_PHU[r['draw_id']] = sorted(r['numbers'])
             return phu
-    return polled
+    return []
+
+
+def doi_chieu_nguon_phu(conn) -> list:
+    """P308: Vietlott song lai -> doi chieu cac ky lay tu nguon phu voi trang chu Vietlott.
+    Khac so thi SUA trong DB va tra [(draw_id, so_cu, so_moi)] de bao Telegram."""
+    if not _TU_NGUON_PHU or not _HOME_GAN_NHAT['ky'] or time.time() - _HOME_GAN_NHAT['luc'] > 120:
+        return []
+    sai = []
+    for dn in sorted(list(_TU_NGUON_PHU)):
+        vl = _HOME_GAN_NHAT['ky'].get(dn)
+        if vl is None:
+            continue
+        cu = _TU_NGUON_PHU.pop(dn)
+        if vl != cu:
+            sai.append((dn, cu, vl))
+    # ky cu qua khong con tren trang chu thi bo, khoi phinh bo nho
+    if len(_TU_NGUON_PHU) > 200:
+        for dn in sorted(_TU_NGUON_PHU)[:-100]:
+            _TU_NGUON_PHU.pop(dn, None)
+    if not sai:
+        return []
+    ok = []
+    try:
+        cur = conn.cursor()
+        for dn, cu, vl in sai:
+            tong = sum(vl)
+            cat = 'NHO' if tong <= 9 else ('HOA' if tong <= 11 else 'LON')
+            cur.execute(f"UPDATE {TABLE} SET numbers = %s, size_category = %s, sum_value = %s "
+                        f"WHERE draw_number = %s;", (str(vl), cat, tong, dn))
+            ok.append((dn, cu, vl))
+        conn.commit()
+    except Exception as e:
+        logger.error("doi chieu nguon phu: sua DB loi: %s", e)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    if ok:
+        _tg_html("⚠️ <b>NGUỒN PHỤ ĐÃ LẤY SAI KỲ — đã sửa theo Vietlott</b>\n"
+                 + '\n'.join(f"#{dn}: {''.join(map(str, cu))} → {''.join(map(str, vl))}" for dn, cu, vl in ok))
+    return ok
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1445,8 +1579,8 @@ def va_lo_hong_tu_vietlott(conn, khong_co: set, lookback: int = 300,
 
     toi_da: trần mỗi vòng, để một lỗ hổng lớn không làm treo vòng lặp watch.
     """
-    if time.time() < _VIETLOTT_NGHI[0]:
-        return []
+    # P308: Vietlott dang nghi (429/loi mang) khong con la ly do bo cuoc — van co nguon phu.
+    nghi = time.time() < _VIETLOTT_NGHI[0]
     try:
         cur = conn.cursor()
         cur.execute(f"SELECT MAX(draw_number) FROM {TABLE};")
@@ -1469,24 +1603,39 @@ def va_lo_hong_tu_vietlott(conn, khong_co: set, lookback: int = 300,
                     len(thieu), lo, hi, toi_da)
 
         da_bu = []
+        phu = {}
+        phu_da_hoi = False
         for draw_id in thieu[:toi_da]:
-            draw = fetch_detail(draw_id, tries=1)
-            if draw == LIMIT:               # P271: bị giới hạn — dừng vòng, KHÔNG blacklist
-                _VIETLOTT_NGHI[0] = time.time() + NGHI_SAU_429
-                logger.warning("vietlott-gaps: Vietlott 429/lỗi mạng — nghỉ %d phút rồi hỏi lại "
-                               "(kỳ thiếu vẫn được bù từ GitHub)", NGHI_SAU_429 // 60)
-                break
-            if draw and draw != LIMIT:
+            draw = None if nghi else fetch_detail(draw_id, tries=1)
+            tu_phu = False
+            if draw == LIMIT or nghi:       # P271: bị giới hạn — KHÔNG blacklist
+                if draw == LIMIT:
+                    _VIETLOTT_NGHI[0] = time.time() + NGHI_SAU_429
+                    nghi = True
+                    logger.warning("vietlott-gaps: Vietlott 429/lỗi mạng — nghỉ %d phút rồi hỏi lại "
+                                   "(kỳ thiếu vẫn được bù từ GitHub / nguồn phụ)", NGHI_SAU_429 // 60)
+                # P308: nguon phu lam cho cuoi cung — chi dung khi Vietlott khong tra duoc
+                if not phu_da_hoi:
+                    phu_da_hoi = True
+                    phu = {r['draw_id']: r for r in fetch_nguon_phu()}
+                draw = phu.get(draw_id)
+                if not draw:
+                    break
+                tu_phu = True
+            if draw:
                 draw['draw_date'] = gio_noi_suy(conn, draw_id) or draw.get('draw_date')
             if draw and insert_draw(conn, draw):
                 da_bu.append((draw_id, draw['numbers'], tinh_tong(draw)))
-                logger.info("  ✅ vietlott-gaps #%d %s tổng=%d",
-                            draw_id, draw['numbers'], tinh_tong(draw))
+                if tu_phu:
+                    _TU_NGUON_PHU[draw_id] = sorted(draw['numbers'])
+                logger.info("  ✅ vietlott-gaps #%d %s tổng=%d%s",
+                            draw_id, draw['numbers'], tinh_tong(draw), ' (nguồn phụ)' if tu_phu else '')
             else:
                 khong_co.add(draw_id)
                 logger.warning("  ❌ vietlott-gaps #%d: nguồn không có, sẽ không hỏi lại",
                                draw_id)
-            time.sleep(2.0)    # P290c: 0,35s = 10 request/4 giay -> Vietlott chan 429 nhieu gio (07/11)
+            if not tu_phu:
+                time.sleep(2.0)    # P290c: 0,35s = 10 request/4 giay -> Vietlott chan 429 nhieu gio (07/11)
         return da_bu
     except Exception as e:
         logger.error("vietlott-gaps lỗi: %s", e)
@@ -1497,7 +1646,7 @@ def va_lo_hong_tu_vietlott(conn, khong_co: set, lookback: int = 300,
         return []
 
 
-def bao_da_bu(da_bu: list):
+def bao_da_bu(da_bu: list, nguon: str = 'Vietlott / nguồn phụ'):
     """Báo Telegram khi vừa bù được kỳ thiếu.
 
     Watcher chạy bằng pythonw nên KHÔNG có cửa sổ console — log chỉ ghi vào
@@ -1512,10 +1661,14 @@ def bao_da_bu(da_bu: list):
         dong.append(f"#{dn}: {'-'.join(str(n) for n in nums)} (tổng {tong}){nhan}")
     _tg_send(
         "🔧 ĐÃ BÙ KỲ THIẾU\n"
-        + f"Bù {len(da_bu)} kỳ mà GitHub không có, lấy thẳng từ Vietlott:\n"
+        + f"Bù {len(da_bu)} kỳ (#{min(d[0] for d in da_bu)} đến #{max(d[0] for d in da_bu)}) "
+        + f"mà DB đang thiếu, lấy từ {nguon}:\n"
         + "\n".join(dong)
         + "\n\nBảng thống kê đã cập nhật lại theo dữ liệu này."
     )
+
+
+DA_BU_GITHUB: list = []     # P308: ky fill_gaps vua bu tu GitHub (watcher bao 1 tin gom roi xoa)
 
 
 def fill_gaps(conn, lookback: int = 500) -> int:
@@ -1596,6 +1749,7 @@ def fill_gaps(conn, lookback: int = 500) -> int:
                 )
                 if cur.rowcount > 0:
                     inserted += 1
+                    DA_BU_GITHUB.append((dn, list(nums), total))     # P308: bao gom 1 tin sau do
                     logger.info("fill_gaps: insert #%d %s", dn, nums)
             except Exception as e:
                 conn.rollback()
@@ -1806,8 +1960,15 @@ def mode_watch():
 
     _loi_xt = 0   # so lan loi xac thuc DB lien tiep (lui dan, xem khoi except)
     ket = tao_trang_thai_ket()     # P307: canh bao khi qua lau khong co ky moi
+    # P308: watcher vua duoc bat lai (watchdog/giam sat) trong luc dang ket -> dem tiep tu luc
+    # co ky cuoi, khong dem lai tu 0 (khoi bao "ket 10 phut" lai tu dau moi lan khoi dong).
+    _nh = doc_nhip()
+    if _nh and _nh.get('ky_moi_luc') and time.time() - float(_nh['ky_moi_luc']) < 2 * 3600:
+        ket['co_ky_luc'] = datetime.fromtimestamp(float(_nh['ky_moi_luc']), timezone.utc).replace(tzinfo=None)
+    last_vl_gap_time = 0
     while True:
         _NHIP[0] = time.time()
+        ghi_nhip(ket.get('last_id'))     # P308: nhip tim cho scripts\\giam_sat_watcher
         try:
             canh_bao_ket_ky(ket)   # P307: chi dung bo nho trong, chay duoc ca khi DB chet
         except Exception as e:
@@ -1821,6 +1982,7 @@ def mode_watch():
             new     = get_new_since(last_id)
 
             thu_gui_lai_tin_cho(conn)   # P263: tin hỏng từ vòng trước
+            doi_chieu_nguon_phu(conn)   # P308: ky lay tu nguon phu, Vietlott song lai thi doi chieu
 
             if new:
                 inserted = 0
@@ -1845,6 +2007,7 @@ def mode_watch():
 
                 # Trigger prediction + announce sau khi có kỳ mới (non-blocking)
                 if inserted > 0:
+                    _NHIP_KY[0] = time.time()                 # P308
                     ghi_nhan_co_ky(ket, last_inserted_id)     # P307
                     threading.Thread(target=trigger_prediction, daemon=True).start()
                     # P260: tin mỗi kỳ — dự đoán kỳ tới đã có sẵn trong DB từ chu kỳ
@@ -1873,8 +2036,11 @@ def mode_watch():
             # fill_gaps mỗi 10 phút
             now = time.time()
             if now - last_fill_time >= FILL_GAPS_INTERVAL:
+                del DA_BU_GITHUB[:]
                 filled = fill_gaps(conn, lookback=100)
                 if filled > 0:
+                    if DA_BU_GITHUB:
+                        bao_da_bu(sorted(DA_BU_GITHUB), nguon='file GitHub')     # P308: 1 tin gom
                     logger.info("fill_gaps: đã bù %d kỳ bị miss — backfill predictions...", filled)
                     threading.Thread(
                         target=_run_sync_predictions,
@@ -1894,6 +2060,19 @@ def mode_watch():
                     ).start()
                 sua_gio_le(conn)       # P281: ky bu bi ghi gio sai (07:00) -> sua
                 last_fill_time = now
+
+            # P308: DB thieu ky o giua (ky lo / bi bo qua): hoi lai Vietlott, khong co thi nguon phu,
+            # moi 2 phut — khong doi chu ky 10 phut cua fill_gaps. Kiem tra thieu chi la 1 SELECT.
+            if now - last_vl_gap_time >= VA_LO_HONG_GIAY:
+                last_vl_gap_time = now
+                da_bu = va_lo_hong_tu_vietlott(conn, vietlott_khong_co)
+                if da_bu:
+                    bao_da_bu(da_bu)
+                    threading.Thread(
+                        target=_run_sync_predictions,
+                        args=(len(da_bu) + 10, min(d[0] for d in da_bu)),
+                        daemon=True,
+                    ).start()
 
             # #13: auto-retry draws thiếu prediction mỗi 5 phút
             if now - last_missing_time >= MISSING_PRED_INTERVAL:
@@ -1942,7 +2121,10 @@ def mode_watch():
                 _cho = min(60 * 2 ** (_loi_xt - 1), 900)
                 logger.error(f"Loi xac thuc DB lan {_loi_xt} — kiem tra DB_PASSWORD/DB_PORT=6543 trong .env. Cho {_cho}s truoc khi thu lai.")
                 _NHIP[0] = time.time() + _cho    # cho co chu dich, khong phai treo
-                time.sleep(_cho)
+                _het = time.time() + _cho
+                while time.time() < _het:        # P308: ngu tung doan 60s va van ghi nhip tim,
+                    ghi_nhip(ket.get('last_id'))  # khong thi giam sat tuong watcher chet
+                    time.sleep(max(0.0, min(60.0, _het - time.time())))
         except Exception as e:
             logger.error(f"Lỗi: {e}")
             try:
