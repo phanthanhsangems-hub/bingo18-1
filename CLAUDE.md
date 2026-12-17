@@ -6,7 +6,8 @@ Hệ thống ML dự đoán kết quả xổ số Bingo18 với real-time learni
 
 - **Windows 11**, thư mục `C:\Users\ACER\bingo18-moi`. Lệnh `python` là **3.14** (watcher chạy bằng nó);
   app chạy bằng **3.11** (`py -3.11`, chọn trong `scripts\chon_python.bat`) vì thư viện ghim trong
-  requirements.txt (scikit-learn 1.6.1, numpy 1.26.4...) không có bản dựng sẵn cho 3.14.
+  requirements.txt (scikit-learn 1.9.1, numpy 2.3.5...; P302-303) chưa chắc có bản dựng sẵn cho 3.14 — cứ dùng 3.11 cho app.
+  Watcher (3.14) chỉ cần requests, beautifulsoup4, lxml, psycopg2-binary, python-dotenv.
 - CMD thường KHÔNG tạo được `schtasks /SC ONLOGON` (Access is denied) — cần Run as administrator;
   `cai_dat_may.bat` tự chuyển sang thư mục Startup.
 - **Bật / tắt / xem hệ thống trên máy nhà** (CMD hoặc PowerShell, trong thư mục bingo18):
@@ -21,12 +22,12 @@ Hệ thống ML dự đoán kết quả xổ số Bingo18 với real-time learni
 
 ## Architecture
 
-- Database: Supabase PostgreSQL (~64k draws, 30k+ predictions)
+- Database: Supabase PostgreSQL (~105k draws (12/2026; thiếu ~12,7k kỳ 10/2025–01/2026, chưa lấp theo ý người dùng), 30k+ predictions)
 - Backend: Flask Python 3.11 on Google Cloud Run (region asia-southeast1)
 - **P298 (20/11/2026): app chạy TRÊN MÁY NHÀ để hết tiền Google Cloud.**
   `scripts\chay_app_may.bat` → `chay_may.py`: waitress :8080 + bộ hẹn giờ thay Cloud
   Scheduler (`/api/predict` phút chia 6 dư 3, 06:03–21:57 VN; `/api/daily-summary?bu=1`
-  23:55 VN). **Bắt buộc TZ=UTC0** — mã lưu `datetime.now()` như giờ UTC; Windows để giờ VN
+  từ 22:15 VN, thử lại mỗi 10 phút nếu lỗi, tới hết 23:59; P307). **Bắt buộc TZ=UTC0** — mã lưu `datetime.now()` như giờ UTC; Windows để giờ VN
   là lệch 7 tiếng (chay_may.py tự kiểm, lệch thì dừng). Cài lần đầu: `scripts\cai_dat_may.bat`.
   Watcher gọi dự đoán ở app trong máy trước (`APP_MAY_URL`, mặc định http://127.0.0.1:8080),
   app trong máy chết thì gọi `CLOUD_RUN_URL`.
@@ -49,7 +50,7 @@ Hệ thống ML dự đoán kết quả xổ số Bingo18 với real-time learni
 - `prediction_service.py` - Prediction orchestration + online learning
 - `models.py` - Markov, ColdNumber, MLEnsemble, Hybrid, ModelSelector
 - `lstm_model.py` - LSTM models (`BingoPredictor` binary + `FullLSTMPredictor` 56-class); trained locally only — TF disabled on Cloud Run (not in requirements.txt). Confirmed no predictive signal: val_loss ≈ 4.026 (random chance), mode collapse to single combo. Keep FWBR.
-- `train_lstm_full.py` - FullLSTM 56-class retrainer + FWBR backtest (local only, ~64k draws)
+- `train_lstm_full.py` - FullLSTM 56-class retrainer + FWBR backtest (local only, ~105k draws)
 - `ai_predictor.py` - OpenRouter/Groq/Gemini LLM integration
 - `database.py` - PostgreSQL + SQLite abstraction
 - `sync_to_supabase.py` - Local watcher (reads DB_HOST/DB_USER/DB_PASSWORD from .env)

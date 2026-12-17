@@ -53,8 +53,9 @@ kiem("du doan goi /api/predict", V(D(2026, 11, 20, 6, 3), {})[0][2:4] == ('GET',
 kiem("21:57 -> van du doan (ky cuoi 21:54)", [v[0] for v in V(D(2026, 11, 20, 21, 57), {})] == ['du_doan'])
 kiem("22:03 -> het gio quay, khong du doan", V(D(2026, 11, 20, 22, 3), {}) == [])
 kiem("05:57 -> chua toi gio", V(D(2026, 11, 20, 5, 57), {}) == [])
-tk = V(D(2026, 11, 20, 23, 55, 10), {})
-kiem("23:55 -> tong ket ngay, co ?bu=1 (khoi dong lai khong gui trung)",
+kiem("22:14 -> chua toi gio tong ket", V(D(2026, 11, 20, 22, 14, 50), {}) == [])
+tk = V(D(2026, 11, 20, 22, 15, 10), {})
+kiem("22:15 -> tong ket ngay, co ?bu=1 (khoi dong lai khong gui trung)",
      [v[0] for v in tk] == ['tong_ket_ngay'] and tk[0][3] == '/api/daily-summary?bu=1', tk)
 kiem("23:58 sau khi da chay -> khong chay lai", V(D(2026, 11, 20, 23, 58), {'tong_ket_ngay': '2026-11-20'}) == [])
 kiem("23:58 may vua mo lai, chua chay -> chay bu", [v[0] for v in V(D(2026, 11, 20, 23, 58), {})] == ['tong_ket_ngay'])
@@ -69,7 +70,7 @@ while t < D(2026, 11, 21, 0, 0):
 dd = [x for x in goi_ds if x[0] == 'du_doan']
 kiem("ca ngay: 160 lan du doan (06:03 -> 21:57)", len(dd) == 160 and dd[0][1].strftime('%H:%M') == '06:03'
      and dd[-1][1].strftime('%H:%M') == '21:57', (len(dd), dd[:1], dd[-1:]))
-kiem("ca ngay: 1 lan tong ket", [x[1].strftime('%H:%M') for x in goi_ds if x[0] == 'tong_ket_ngay'] == ['23:55'])
+kiem("ca ngay: 1 lan tong ket luc 22:15", [x[1].strftime('%H:%M') for x in goi_ds if x[0] == 'tong_ket_ngay'] == ['22:15'])
 kiem("du doan luon 3 phut truoc gio quay (phut chia 6 du 3)", all(x[1].minute % 6 == 3 for x in dd))
 
 dong_ho = iter([D(2026, 11, 20, 6, 3), D(2026, 11, 20, 6, 3, 30), D(2026, 11, 20, 6, 9)])
@@ -82,6 +83,21 @@ def gio_gia():
     except StopIteration: dung.set(); return D(2026, 11, 20, 6, 10)
 C.vong_hen_gio(dung, gia_goi, bay_gio=gio_gia, nhip=0)
 kiem("vong hen gio: 06:03 goi 1 lan, 06:09 goi tiep", ghi == [('du_doan', '/api/predict')] * 2, ghi)
+
+# P307: tong ket loi (khong phai HTTP 200) -> thu lai sau 10 phut, tong ket thanh cong thi dung
+def mo_phong(ma_tra):
+    ghi2, dung2 = [], threading.Event()
+    gio = [D(2026, 11, 20, 22, 14)]
+    def goi2(ten, m, p, cho):
+        ghi2.append(gio[0].strftime('%H:%M')); return ma_tra.pop(0) if ma_tra else 200
+    def bg():
+        gio[0] += timedelta(minutes=1)
+        if gio[0] > D(2026, 11, 20, 22, 50): dung2.set()
+        return gio[0]
+    C.vong_hen_gio(dung2, goi2, bay_gio=bg, nhip=0)
+    return ghi2
+ds = mo_phong([500, 500, 200])
+kiem("tong ket loi 500 -> thu lai sau ~10 phut; 200 thi dung han", len(ds) == 3 and ds[0] == '22:15', ds)
 
 f = C.CheToken()
 rec = logging.LogRecord('x', logging.ERROR, __file__, 1, "loi %s", ("https://api.telegram.org/bot1234567890:AAAAAAAAAAAAAAAAAAAAAAAAAAAA/sendMessage",), None)

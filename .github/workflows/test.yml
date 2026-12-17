@@ -8,7 +8,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
@@ -22,7 +22,7 @@ jobs:
           cache-dependency-path: requirements.txt
 
       - name: Install dependencies
-        run: pip install -r requirements-may.txt   # P298: requirements.txt + waitress + tzdata
+        run: pip install -r requirements-may.txt pyyaml   # P298: requirements.txt + waitress + tzdata; pyyaml cho test_trong_so_bocpd
 
       - name: Seed local SQLite test DB
         run: python scripts/seed_test_db.py 200
@@ -63,3 +63,32 @@ jobs:
           python test_tam_dung_cloud.py
           python test_sau_bo.py
           python test_gui_thong_ke.py
+          # P307: các test dưới đây trước đây KHÔNG chạy trong CI (test_vietlott.py cần mạng tới vietlott.vn nên để ngoài)
+          python test_api.py
+          python test_bang_doi.py
+          python test_bo_tin_thua.py
+          python test_cache_dashboard.py
+          python test_cai_dat_the.py
+          python test_canh_bao_lo_hong.py
+          python test_cau_kiem_chung.py
+          python test_chan_hoa.py
+          python test_cold_score.py
+          python test_danh_gia_wr.py
+          python test_gioi_han_ip.py
+          python test_hien_win_prob.py
+          python test_ket_noi_retry.py
+          python test_lap_lai.py
+          python test_menu_bot.py
+          python test_moc_ky_thong_ke.py
+          python test_next_prediction.py
+          python test_ngay_trip.py
+          python test_phieu_gia.py
+          python test_rui_ro.py
+          python test_the_nhanh.py
+          python test_thong_ke_thang.py
+          python test_tin_cho_gui.py
+          python test_trip_kiem_dinh.py
+          python test_trip_lich_su.py
+          python test_trong_so_bocpd.py
+          python test_vang_tong.py
+          python test_webhook_secret.py
