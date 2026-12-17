@@ -10,7 +10,7 @@ Một tiến trình làm 2 việc:
      http://<IP máy>:8080 trên điện thoại cùng Wi-Fi.
   2. Hẹn giờ THAY Cloud Scheduler (các job bên Google Cloud phải TẠM DỪNG):
        - 06:03-21:57 giờ VN, mỗi 6 phút (phút chia 6 dư 3): GET /api/predict
-       - 23:55-23:59 giờ VN: GET /api/daily-summary?bu=1 (báo cáo cuối ngày;
+       - từ 22:15 giờ VN: GET /api/daily-summary?bu=1 (báo cáo cuối ngày;
          bu=1 = ngày đó gửi rồi thì thôi -> khởi động lại không gửi trùng)
      22:05 đã tắt từ P259; lấy kết quả Vietlott là việc của watcher.
 
@@ -139,13 +139,17 @@ def cai_log() -> None:
 
 # ── Hẹn giờ (thay Cloud Scheduler) ──────────────────────────────────────────
 
+TONG_KET_PHUT = 15          # báo cáo cuối ngày gửi từ 22:15 giờ VN (kỳ cuối 21:54 đã có kết quả)
+THU_LAI_PHUT = 10           # gửi lỗi (khác HTTP 200) -> thử lại sau 10 phút, tới hết 23:59
+
+
 def viec_den_han(gio_vn: datetime, da_chay: dict) -> list:
     """[(tên, khoá lần chạy, method, path, timeout giây)] tới hạn mà chưa chạy với khoá đó."""
     viec = []
     h, m = gio_vn.hour, gio_vn.minute
     if 6 <= h < 22 and m % 6 == 3:
         viec.append(('du_doan', gio_vn.strftime('%Y-%m-%d %H:%M'), 'GET', '/api/predict', 600))
-    if h == 23 and m >= 55:
+    if (h == 22 and m >= TONG_KET_PHUT) or h == 23:        # 22:15 -> hết ngày; máy mở lại muộn vẫn gửi bù
         viec.append(('tong_ket_ngay', gio_vn.strftime('%Y-%m-%d'), 'GET', '/api/daily-summary?bu=1', 300))
     return [v for v in viec if da_chay.get(v[0]) != v[1]]
 
@@ -176,11 +180,18 @@ def tao_goi(cong: int, secret: str):
 
 def vong_hen_gio(dung: threading.Event, goi, bay_gio=lambda: datetime.now(VN).replace(tzinfo=None),
                  nhip: float = 20) -> None:
-    da_chay = {}
+    da_chay, thu_lai = {}, {}
     while not dung.is_set():
+        if thu_lai:                                  # P307: tổng kết lỗi -> cho chạy lại sau THU_LAI_PHUT
+            now = bay_gio()
+            for ten in [t for t, luc in thu_lai.items() if now >= luc]:
+                del thu_lai[ten]
+                da_chay.pop(ten, None)
         for ten, khoa, method, path, cho in viec_den_han(bay_gio(), da_chay):
             da_chay[ten] = khoa
-            goi(ten, method, path, cho)
+            ma = goi(ten, method, path, cho)
+            if ten == 'tong_ket_ngay' and ma != 200:
+                thu_lai[ten] = bay_gio() + timedelta(minutes=THU_LAI_PHUT)
         dung.wait(nhip)
 
 # ── Máy chủ web ─────────────────────────────────────────────────────────────
@@ -349,7 +360,7 @@ def main(argv) -> int:
 
     def _hen_gio():
         if cho_app_len(cong):
-            log.info("Hen gio bat dau: du doan moi 6 phut (06:03-21:57 VN), tong ket 23:55 VN")
+            log.info("Hen gio bat dau: du doan moi 6 phut (06:03-21:57 VN), tong ket 22:15 VN")
             vong_hen_gio(dung, goi)
         else:
             log.error("App khong len -> khong chay hen gio")

@@ -5,13 +5,17 @@ name: Gửi bù báo cáo cuối ngày
 # GỬI ĐƯỢC chưa (?bu=1 — app tự kiểm, không gửi trùng), chưa thì gửi bù.
 # 17:20, 19:20, 23:20 UTC = 00:20, 02:20, 06:20 giờ VN. Lần cuối vẫn hỏng thì
 # job đỏ -> GitHub gửi email cho chủ repo.
+# P307: báo cáo chính nay gửi từ 22:15 VN (máy nhà). Thêm 16:50 UTC = 23:50 VN:
+# lúc này đã quá 22:00 nên kiểm báo cáo của CHÍNH NGÀY HÔM NAY (xem NGAY bên dưới),
+# máy nhà lỡ thì báo cáo vẫn tới trong đêm thay vì sáng hôm sau.
 on:
   schedule:
+    - cron: '50 16 * * *'
     - cron: '20 17,19,23 * * *'
   workflow_dispatch:
     inputs:
       ngay:
-        description: 'Ngày VN cần gửi bù (YYYY-MM-DD), bỏ trống = hôm qua'
+        description: 'Ngày VN cần gửi bù (YYYY-MM-DD), bỏ trống = hôm nay nếu sau 22h VN, còn lại hôm qua'
         required: false
 
 permissions:
@@ -34,7 +38,9 @@ jobs:
           NGAY_TAY: ${{ github.event.inputs.ngay }}
         run: |
           BASE="https://bingo18-633959711537.asia-southeast1.run.app"
-          NGAY="${NGAY_TAY:-$(TZ=Asia/Ho_Chi_Minh date -d yesterday +%F)}"
+          if [ "$(TZ=Asia/Ho_Chi_Minh date +%H)" -ge 22 ]; then MAC_DINH=$(TZ=Asia/Ho_Chi_Minh date +%F)
+          else MAC_DINH=$(TZ=Asia/Ho_Chi_Minh date -d yesterday +%F); fi
+          NGAY="${NGAY_TAY:-$MAC_DINH}"
           echo "Ngay can kiem: $NGAY  (bay gio $(TZ=Asia/Ho_Chi_Minh date '+%F %T') VN)"
           CODE=000
           # Supabase chập chờn (rớt SSL) — thử 5 lần, mỗi lần một kết nối mới.

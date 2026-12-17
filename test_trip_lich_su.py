@@ -104,7 +104,7 @@ for i in ('tn-ngay', 'tn-sum', 'tn-bo', 'tn-body', 'tn-sub', 'tn-note'):
     kiem(f"HTML co #{i} ma JS dung", f'id="{i}"' in html and f"$('{i}')" in js)
 kiem("JS goi /api/trip/lich-su", "/api/trip/lich-su?ngay=" in js)
 kiem("tai luc dau, khi doi so ngay, va dinh ky", "safe(loadTripNgay)" in js and "addEventListener('change'" in js
-     and "setInterval(() => safe(loadTripNgay)" in js)
+     and "setInterval(khiHien(() => safe(loadTripNgay))" in js)
 kiem("gio doi tu UTC sang VN (+7)", '7 * 3600e3' in js)
 kiem("chi hien 20 lan moi nhat + nut hien tat ca", 'TN_GOI_Y = 20' in js and 'id="tn-them"' in html and "addEventListener('click'" in js)
 kiem("mau TINH (khong nhap nhay nhu .overdue-hi): .tn-dai khong co animation",

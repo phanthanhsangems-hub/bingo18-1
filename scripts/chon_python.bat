@@ -1,7 +1,7 @@
 @echo off
 REM P298b: chon Python cho app tren may nha -> dat bien PY. Goi bang:  call scripts\chon_python.bat
 REM May nha co ca Python 3.14 (lenh "python") lan 3.11. Thu vien ghim trong requirements.txt
-REM (scikit-learn 1.6.1, numpy 1.26.4...) chi co ban dung san den 3.12 -> 3.14 phai bien dich C++
+REM (scikit-learn 1.9.1, numpy 2.3.5...) chua chac co ban dung san cho 3.14 -> co the phai bien dich C++
 REM va hong. Uu tien: py -3.11, roi thu muc cai dat mac dinh cua 3.11, cuoi cung moi la "python".
 set PY=
 py -3.11 -c "pass" >nul 2>&1
