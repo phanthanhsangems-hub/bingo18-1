@@ -38,6 +38,23 @@ class TelegramBot:
         self.token   = config.TELEGRAM_BOT_TOKEN
         self.chat_id = config.TELEGRAM_CHAT_ID
         self.base    = f"https://api.telegram.org/bot{self.token}"
+        # P308: nơi tin gần nhất thực sự tới (Telegram trả về) — để tra khi "đã gửi" mà người dùng không thấy
+        self.last_dest = {}
+
+    def _ghi_dich(self, r) -> None:
+        try:
+            res = (r.json() or {}).get('result') or {}
+            cid = str((res.get('chat') or {}).get('id', ''))
+            self.last_dest = {
+                'bot': (res.get('from') or {}).get('username') or '',
+                'chat_id': ('***' + cid[-4:]) if cid else '',      # che bớt, chỉ để so khớp
+                'chat_type': (res.get('chat') or {}).get('type') or '',
+                'message_id': res.get('message_id'),
+            }
+            logger.info("Telegram da gui: bot=@%s chat=%s (%s) msg=%s", self.last_dest['bot'],
+                        self.last_dest['chat_id'], self.last_dest['chat_type'], self.last_dest['message_id'])
+        except Exception:
+            self.last_dest = {}
 
     def _send(self, text: str) -> bool:
         if not self.token or not self.chat_id:
@@ -50,6 +67,7 @@ class TelegramBot:
                 timeout=10
             )
             if r.ok and r.json().get('ok'):
+                self._ghi_dich(r)
                 return True
             if r.status_code == 400 or (r.ok and not r.json().get('ok')):
                 import re
@@ -60,6 +78,7 @@ class TelegramBot:
                     timeout=10
                 )
                 if r2.ok and r2.json().get('ok'):
+                    self._ghi_dich(r2)
                     return True
             logger.error("Telegram error %d: %s", r.status_code, r.text[:300])
             return False
