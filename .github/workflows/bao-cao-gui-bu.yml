@@ -17,6 +17,10 @@ on:
       ngay:
         description: 'Ngày VN cần gửi bù (YYYY-MM-DD), bỏ trống = hôm nay nếu sau 22h VN, còn lại hôm qua'
         required: false
+      gui_lai:
+        description: 'Gửi LẠI dù cờ "đã gửi" đã có (bỏ ?bu=1) — chỉ dùng khi báo cáo ghi là đã gửi mà người dùng không nhận được'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,18 +40,21 @@ jobs:
         env:
           TRIGGER_SECRET: ${{ secrets.TRIGGER_SECRET }}
           NGAY_TAY: ${{ github.event.inputs.ngay }}
+          GUI_LAI: ${{ github.event.inputs.gui_lai }}
         run: |
           BASE="https://bingo18-633959711537.asia-southeast1.run.app"
           if [ "$(TZ=Asia/Ho_Chi_Minh date +%H)" -ge 22 ]; then MAC_DINH=$(TZ=Asia/Ho_Chi_Minh date +%F)
           else MAC_DINH=$(TZ=Asia/Ho_Chi_Minh date -d yesterday +%F); fi
           NGAY="${NGAY_TAY:-$MAC_DINH}"
           echo "Ngay can kiem: $NGAY  (bay gio $(TZ=Asia/Ho_Chi_Minh date '+%F %T') VN)"
+          # P308: bấm tay với gui_lai=true thì bỏ ?bu=1 -> app gửi lại dù cờ "đã gửi" đã có
+          BU="&bu=1"; [ "$GUI_LAI" = "true" ] && BU=""
           CODE=000
           # Supabase chập chờn (rớt SSL) — thử 5 lần, mỗi lần một kết nối mới.
           for LAN in 1 2 3 4 5; do
             CODE=$(curl -s -o /tmp/r.json -w '%{http_code}' --max-time 170 -X POST \
                    -H "X-Trigger-Secret: $TRIGGER_SECRET" \
-                   "$BASE/api/daily-summary?ngay=$NGAY&bu=1") || CODE=000
+                   "$BASE/api/daily-summary?ngay=$NGAY$BU") || CODE=000
             echo "Lan $LAN: HTTP $CODE  $(head -c 300 /tmp/r.json 2>/dev/null)"
             [ "$CODE" = "200" ] && break
             sleep 45

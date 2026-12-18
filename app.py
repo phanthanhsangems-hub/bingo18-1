@@ -7525,6 +7525,7 @@ def daily_summary():
             "wr_last_100":       round(wr100, 4) if wr100 else None,
             "yesterday_wr":      round(ywr, 4) if ywr else None,
             "telegram_sent":     sent,
+            "telegram_dest":     getattr(tg, 'last_dest', {}),   # P308: bot/chat tin thực sự tới
             "excel_sent":        excel_sent,
             "message":           msg if not sent else "Đã gửi Telegram",
         })
