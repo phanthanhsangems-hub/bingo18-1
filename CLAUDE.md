@@ -41,6 +41,7 @@ Hệ thống ML dự đoán kết quả xổ số Bingo18 với real-time learni
   adding it to `_CRON_PATHS` or sending the secret** — otherwise it 401s silently and
   Cloud Scheduler reports nothing.
 - Real-time sync: Local script `sync_to_supabase.py --mode watch` (Vietlott blocks Cloud Run IPs, so must run on user PC)
+- P308: watcher có `giam_sat_mang.py` (phát hiện mất mạng, watchdog 10 phút không truy vấn được DB, bù kỳ ngay khi mạng về, `HEARTBEAT_URL` tuỳ chọn gửi nhịp ra dịch vụ ngoài). Hướng dẫn: `docs_mang_du_phong.md`.
 - Notifications: Telegram bot
 - Dashboard: `templates/dashboard.html` served at `/`
 
