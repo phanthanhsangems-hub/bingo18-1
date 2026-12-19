@@ -29,6 +29,7 @@ from vietlott_fetcher import fetch_from_github
 import lap_lai
 import sau_bo
 import gio_ky
+import giam_sat_mang
 
 class _CheBiMat(logging.Filter):
     """P297: 20/11 dong 'Telegram html: ... /bot<TOKEN>/sendMessage' ghi nguyen token
@@ -84,9 +85,42 @@ WATCHDOG_GIAY = 1200
 _NHIP = [time.time()]
 
 
+# P308: theo doi mat mang — dung chung giua vong lap watch va luong canh gac.
+THEO_DOI = giam_sat_mang.TheoDoiMang()
+_CANH_GAC_MANG = {'luc_bao': 0.0}
+
+
+def _canh_gac_mang():
+    """P308: 10 phut khong vong nao truy van duoc DB. Watchdog cu (ben duoi) chi bat vong lap
+    DUNG; vong lap quay ma loi (mat mang 18/12 21:00, 19/12 16:37) van "dang chay"."""
+    hd = THEO_DOI.hanh_dong_canh_gac(
+        lambda: giam_sat_mang.mang_thong(DB_CONFIG.get('host'), DB_CONFIG.get('port')))
+    if hd == 'khong':
+        return
+    phut = int(THEO_DOI.giay_mat() // 60)
+    if hd == 'khoi_dong_lai':
+        if os.environ.get('BINGO_WATCHDOG') == '1':
+            logger.error("WATCHDOG: %d phut khong truy van duoc DB du mang van thong — thoat de "
+                         "start_watcher.bat chay lai", phut)
+            logging.shutdown()
+            os._exit(75)
+        if time.time() - _CANH_GAC_MANG['luc_bao'] >= 600:
+            _CANH_GAC_MANG['luc_bao'] = time.time()
+            logger.error("WATCHDOG: %d phut khong truy van duoc DB du mang van thong — nen chay "
+                         "bang scripts\\start_watcher.bat de tu khoi dong lai", phut)
+    elif time.time() - _CANH_GAC_MANG['luc_bao'] >= 600:      # cho_mang
+        _CANH_GAC_MANG['luc_bao'] = time.time()
+        logger.error("MAT MANG %d phut (khong toi duoc %s) — cho mang ve, KHONG khoi dong lai "
+                     "(khong giup duoc). Kiem tra Wi-Fi / modem / cap mang.", phut, DB_CONFIG.get('host'))
+
+
 def _canh_gac():
     while True:
         time.sleep(30)
+        try:
+            _canh_gac_mang()
+        except Exception as e:           # canh gac khong bao gio duoc chet vi loi cua chinh no
+            logger.warning("canh gac mang loi: %s", e)
         tre = time.time() - _NHIP[0]
         if tre <= WATCHDOG_GIAY:
             continue
@@ -456,6 +490,13 @@ def get_conn():
     # cau xong la nha khoa. Watcher khong co thao tac nao can gom nhieu cau.
     conn.autocommit = True
     return conn
+
+
+def get_conn_thu_lai():
+    """P308: cho cac lenh chay tay (test/bulk/gaps) — thu lai 5 lan (2,4,8,16s) khi loi TAM THOI
+    (DNS, timeout, bat tay Supavisor "server didn't return client encoding"). Sai mat khau /
+    bi chan thi nem ngay. Vong watch KHONG dung ham nay: no co vong thu lai rieng."""
+    return giam_sat_mang.thu_ket_noi_lai(get_conn)
 
 
 _VN_TZ         = ZoneInfo("Asia/Ho_Chi_Minh")
@@ -1540,7 +1581,7 @@ def fill_gaps(conn, lookback: int = 500) -> int:
 # ══════════════════════════════════════════════════════════════
 
 def mode_test():
-    conn = get_conn()
+    conn = get_conn_thu_lai()
     print("✅  Kết nối Supabase thành công!")
     last = get_last_draw_id(conn)
     print(f"✅  Bảng: {TABLE}")
@@ -1567,7 +1608,7 @@ def mode_test():
 
 
 def mode_bulk():
-    conn    = get_conn()
+    conn    = get_conn_thu_lai()
     last_id = get_last_draw_id(conn)
     latest  = get_latest()
 
@@ -1629,7 +1670,7 @@ def mode_gaps():
     HAI thì chỉ Vietlott mới có — tức chỉ chạy được từ máy người dùng, vì
     Vietlott chặn IP của Cloud Run.
     """
-    conn = get_conn()
+    conn = get_conn_thu_lai()
     cur  = conn.cursor()
     cur.execute(f"SELECT MIN(draw_number), MAX(draw_number), COUNT(*) FROM {TABLE};")
     lo, hi, dem = cur.fetchone()
@@ -1713,6 +1754,39 @@ def _run_sync_predictions(limit: int = 50, min_draw: int = 0):
         logger.warning("sync_predictions failed: %s", e)
 
 
+# P308: "nhip tim" cho dich vu ngoai may (vd Healthchecks.io, goi mien phi): may nha mat mang thi
+# chinh no khong gui duoc Telegram, nen canh bao phai den tu BEN NGOAI khi het nhip. De trong =
+# tat. Chi gui khi vong lap vua truy van DB duoc VA Vietlott khong dang lien tiep loi mang.
+HEARTBEAT_URL = os.environ.get('HEARTBEAT_URL', '').strip()
+_NHIP_TIM = {'luc': 0.0}
+
+
+def _gui_nhip_tim():
+    try:
+        requests.get(HEARTBEAT_URL, timeout=5)
+    except Exception:
+        pass
+
+
+def _ping_nhip_tim():
+    if not HEARTBEAT_URL or _VL_LOI['lien_tiep'] >= LOI_MANG_LAM_MOI:
+        return
+    if time.time() - _NHIP_TIM['luc'] < 60:
+        return
+    _NHIP_TIM['luc'] = time.time()
+    threading.Thread(target=_gui_nhip_tim, daemon=True).start()
+
+
+def _bao_mang_ve(giay: int):
+    """P308: mat mang >= 5 phut thi khi ve bao Telegram 1 tin (luc mat khong gui duoc)."""
+    try:
+        tu = datetime.now(_VN_TZ) - timedelta(seconds=giay)
+        _tg_send(f"🌐 Mạng nhà đã về sau {giay // 60} phút mất kết nối (từ {tu:%H:%M} giờ VN).\n"
+                 "Watcher đang bù các kỳ lỡ; kỳ bù sẽ có tin riêng nếu lấy được từ Vietlott.")
+    except Exception as e:
+        logger.warning("_bao_mang_ve: %s", e)
+
+
 def mode_watch():
     logger.info(f"👀  Watch mode: fetch mỗi {FETCH_INTERVAL}s, fill_gaps mỗi 600s")
     threading.Thread(target=_canh_gac, daemon=True, name='canh-gac').start()
@@ -1731,6 +1805,7 @@ def mode_watch():
     conn = None  # persistent connection — reconnect only on error
 
     _loi_xt = 0   # so lan loi xac thuc DB lien tiep (lui dan, xem khoi except)
+    vua_ve_mang = False   # P308: vua het mat mang -> lan fill nay hoi Vietlott nhieu ky hon
     while True:
         _NHIP[0] = time.time()
         try:
@@ -1738,7 +1813,19 @@ def mode_watch():
                 conn = get_conn()
                 _loi_xt = 0
             last_id = get_last_draw_id(conn)
+            # P308: truy van DB duoc = mang thong. Vua het mot dot mat mang >= 2 phut thi
+            # bu ky NGAY (khong cho toi 10 phut), hoi Vietlott toi 40 ky thieu thay vi 10.
+            mat_giay = THEO_DOI.ghi_thanh_cong()
+            if mat_giay:
+                logger.warning("MANG DA VE sau %d phut %d giay mat ket noi — bu ky thieu ngay",
+                               mat_giay // 60, mat_giay % 60)
+                last_fill_time = 0
+                last_missing_time = 0
+                vua_ve_mang = True
+                if mat_giay >= giam_sat_mang.NGUONG_BAO_TIN:
+                    threading.Thread(target=_bao_mang_ve, args=(mat_giay,), daemon=True).start()
             new     = get_new_since(last_id)
+            _ping_nhip_tim()    # P308: bao cho dich vu ngoai may biet watcher van song
 
             thu_gui_lai_tin_cho(conn)   # P263: tin hỏng từ vòng trước
 
@@ -1803,7 +1890,9 @@ def mode_watch():
 
                 # GitHub xong vẫn có thể còn lỗ hổng, vì file GitHub có lỗ hổng
                 # của chính nó. Hỏi tiếp Vietlott — nguồn cuối cùng.
-                da_bu = va_lo_hong_tu_vietlott(conn, vietlott_khong_co)
+                da_bu = va_lo_hong_tu_vietlott(conn, vietlott_khong_co,
+                                               toi_da=40 if vua_ve_mang else 10)
+                vua_ve_mang = False
                 if da_bu:
                     bao_da_bu(da_bu)
                     threading.Thread(
@@ -1848,6 +1937,12 @@ def mode_watch():
             break
         except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
             logger.error(f"Lỗi kết nối DB, sẽ reconnect: {e}")
+            if THEO_DOI.ghi_loi():
+                logger.error("MAT KET NOI DB tu %s (%d giay khong truy van duoc) — Vietlott: %s. "
+                             "Neu cac loi Telegram/Cloud Run cung xuat hien thi la mat mang nha.",
+                             time.strftime('%H:%M:%S', time.localtime(time.time() - THEO_DOI.giay_mat())),
+                             THEO_DOI.giay_mat(),
+                             "cung loi" if _VL_LOI['lien_tiep'] else "van tra loi")
             try:
                 conn.close()
             except Exception:
@@ -1856,11 +1951,12 @@ def mode_watch():
             # Sai mat khau / bi chan (ECIRCUITBREAKER): thu lai moi 10s chi keo dai
             # lenh chan cua Supabase va chan luon Cloud Run. Lui dan toi da 15 phut.
             _l = str(e)
-            if any(k in _l for k in ('authentication', 'ECIRCUITBREAKER', 'password', 'ESSLREQUIRED', 'Tenant or user')):
+            if giam_sat_mang.loi_xac_thuc(e):
                 _loi_xt += 1
                 _cho = min(60 * 2 ** (_loi_xt - 1), 900)
                 logger.error(f"Loi xac thuc DB lan {_loi_xt} — kiem tra DB_PASSWORD/DB_PORT=6543 trong .env. Cho {_cho}s truoc khi thu lai.")
                 _NHIP[0] = time.time() + _cho    # cho co chu dich, khong phai treo
+                THEO_DOI.hoan(_cho)              # P308: canh gac mang cung bo qua luc nay
                 time.sleep(_cho)
         except Exception as e:
             logger.error(f"Lỗi: {e}")
