@@ -15,7 +15,7 @@ class R:
 html = '<html>'
 print("=== 1. 429 roi 200 -> lay duoc ===")
 ket = {'draw_id': 5, 'numbers': [1, 2, 3]}
-with mock.patch.object(S, '_session') as ss, mock.patch.object(S, '_parse_bingo18', return_value=[ket]), mock.patch('time.sleep'):
+with mock.patch.object(S, '_session') as ss, mock.patch.object(S, '_parse_chi_tiet', return_value=ket), mock.patch('time.sleep'):
     ss.get.side_effect = [R(429), R(200, html)]
     kq = S.fetch_detail(5)
 kiem("tra ve ket qua sau khi thu lai", kq == ket, kq)

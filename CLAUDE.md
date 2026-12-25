@@ -41,6 +41,9 @@ Hệ thống ML dự đoán kết quả xổ số Bingo18 với real-time learni
   adding it to `_CRON_PATHS` or sending the secret** — otherwise it 401s silently and
   Cloud Scheduler reports nothing.
 - Real-time sync: Local script `sync_to_supabase.py --mode watch` (Vietlott blocks Cloud Run IPs, so must run on user PC)
+- Nguồn Vietlott (P308, 25/12/2026 Vietlott đổi giao diện): danh sách kỳ `https://vietlott.vn/vi/san-pham/bingo-18/ket-qua.html[?page=N]`
+  (10 kỳ/trang), chi tiết kỳ `https://vietlott.vn/vi/Bingo18/DrawPopup?drawCode=0202627`. Trang chủ và `view-detail-bingo18-result` đã chết.
+  Parser đọc 0 kỳ quá 15 phút → watcher nhắn Telegram (`_theo_doi_rong`).
 - Notifications: Telegram bot
 - Dashboard: `templates/dashboard.html` served at `/`
 
