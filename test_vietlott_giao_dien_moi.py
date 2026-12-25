@@ -155,9 +155,10 @@ with mock.patch.object(S, '_tg_send', return_value=True) as tg, mock.patch.objec
     kiem("rong ngan roi hoi phuc -> khong bao", tg.call_count == 2, tg.call_count)
 S._VL_RONG.update(tu=0.0, da_bao=False)
 with mock.patch.object(S, '_session') as ss, mock.patch.object(S, '_tg_send', return_value=True) as tg, \
-     mock.patch.object(S.time, 'time', side_effect=[1e6, 1e6, 1e6 + 1000, 1e6 + 1000, 1e6 + 1001]):
+     mock.patch.object(S.time, 'time') as tm:
     ss.get.return_value = R(200, '<html>doi giao dien</html>')
-    S.fetch_homepage(); S.fetch_homepage()
+    tm.return_value = 1e6;        S.fetch_homepage()
+    tm.return_value = 1e6 + 1000; S.fetch_homepage()
 kiem("fetch_homepage rong 2 lan cach 1000s -> da gui canh bao", tg.call_count == 1, tg.call_count)
 S._VL_RONG.update(tu=0.0, da_bao=False)
 with mock.patch.object(S, '_session') as ss, mock.patch.object(S, '_tg_send', return_value=True) as tg, \
