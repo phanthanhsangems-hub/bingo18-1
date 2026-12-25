@@ -15,7 +15,7 @@ Cách dùng:
   python sync_to_supabase.py --mode gaps    # bù các kỳ THIẾU Ở GIỮA
   python sync_to_supabase.py --mode watch   # chạy liên tục mỗi 60s
 """
-import argparse, json, logging, os, sys, time, re, threading, subprocess
+import argparse, json, logging, os, sys, time, re, threading, subprocess, unicodedata
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -111,8 +111,12 @@ _tg_last_sent: float = 0.0
 _MIN_TG_INTERVAL = 2.5  # seconds minimum between any two Telegram sends
 
 BASE_URL    = "https://vietlott.vn"
-HOME_URL    = f"{BASE_URL}/"
-DETAIL_URL  = f"{BASE_URL}/vi/trung-thuong/ket-qua-trung-thuong/view-detail-bingo18-result"
+# P308 (25/12/2026): Vietlott doi giao dien. Trang chu khong con khoi ket qua Bingo18 va
+# duong dan cu .../view-detail-bingo18-result?id= tra 404 (ca ky cu), nen watcher dung o #202575
+# hon 13 tieng. Nguon moi: trang danh sach ket qua (10 ky/trang, moi nhat tren cung) va
+# o chi tiet tung ky (DrawPopup). Xem _parse_ket_qua / _parse_chi_tiet.
+KET_QUA_URL = f"{BASE_URL}/vi/san-pham/bingo-18/ket-qua.html"
+DETAIL_URL  = f"{BASE_URL}/vi/Bingo18/DrawPopup"
 HEADERS     = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
     'Accept-Language': 'vi,en-US;q=0.7,en;q=0.3',
@@ -141,8 +145,100 @@ def _tao_phien_vl() -> requests.Session:
 _session = _tao_phien_vl()
 
 
+# 'TONG 12' (khong khop 'TRUNG 2 SO 5'); chuoi da chuan hoa NFC
+_RE_TONG = re.compile(r'T(?:Ổ|O)NG\s*(\d+)', re.I)
+
+
+def _gio_vn_sang_utc(ngay: str, gio: str, phut: str) -> str:
+    """'25.12.2026' + '11' + '11' (gio Viet Nam) -> '2026-12-25 04:11:00' (UTC, DB luu UTC)."""
+    d, mo, y = re.split(r'[./]', ngay)
+    vn = datetime(int(y), int(mo), int(d), int(gio), int(phut))
+    return (vn - timedelta(hours=7)).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def _parse_ket_qua(html: str) -> list:
+    """P308: trang https://vietlott.vn/vi/san-pham/bingo-18/ket-qua.html (giao dien moi).
+
+    Moi ky la <tr data-bg-draw-url="/vi/Bingo18/DrawPopup?drawCode=0202627"> co
+    <th>#0202627</th>, o ngay "Ngay 25.12.2026 11h:11" (gio VN), 3 qua bong
+    <span class="bgs-ball"> va <p class="bg-kqp__sum"> (LON/NHO/HOA, TONG n, ...).
+    Hang nao la ky dang quay / khong du 3 so 1-6 / tong ghi tren trang khac tong 3 so thi bo.
+    draw_date = gio quay THAT, doi sang UTC (nguoi goi co the ghi de)."""
+    soup = BeautifulSoup(html, 'lxml')
+    results = []
+    for tr in soup.find_all('tr', attrs={'data-bg-draw-url': True}):
+        th = tr.find('th')
+        m = re.search(r'#\s*0*(\d+)', th.get_text(' ')) if th else None
+        if not m:
+            continue
+        draw_id = int(m.group(1))
+        try:
+            nums = [int(b.get_text(strip=True)) for b in tr.select('.bgs-ball')]
+        except ValueError:
+            continue
+        if len(nums) != 3 or not all(1 <= n <= 6 for n in nums):
+            continue
+        sum_el = tr.select_one('.bg-kqp__sum')
+        sum_txt = unicodedata.normalize('NFC', sum_el.get_text(' ')) if sum_el else ''
+        mt = _RE_TONG.search(sum_txt)
+        total = int(mt.group(1)) if mt else None
+        if total is not None and total != sum(nums):
+            logger.warning("Vietlott: #%d tong ghi %d khac tong 3 so %d — bo qua", draw_id, total, sum(nums))
+            continue
+        size = sum_el.find('span').get_text(strip=True) if sum_el and sum_el.find('span') else None
+        draw_date = None
+        td = tr.find('td')
+        md = re.search(r'(\d{2}\.\d{2}\.\d{4})\s*(\d{1,2})h:?(\d{2})', td.get_text(' ')) if td else None
+        if md:
+            draw_date = _gio_vn_sang_utc(md.group(1), md.group(2), md.group(3))
+        results.append({
+            'draw_id':   draw_id,
+            'numbers':   nums,
+            'draw_date': draw_date or datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
+            'total':     total if total is not None else sum(nums),
+            'size':      size,
+        })
+    return results
+
+
+def _parse_chi_tiet(html: str, draw_id: int = None):
+    """P308: o chi tiet mot ky: GET /vi/Bingo18/DrawPopup?drawCode=0202627 (~2,7KB), noi dung
+    "KY QUAY: #0202627 Thu 6, ngay 25/12/2026 11h11 2 5 5 LON TONG 12 TRUNG 2 SO 5 ...".
+    Tra dict hoac None (khong doc duoc / so khong hop le / khac so ky da hoi).
+    Lay 3 so = cac chu so nam giua gio quay va chu 'TONG' (khong phu thuoc 3 so la 3 the
+    rieng hay dinh lien nhau)."""
+    text = unicodedata.normalize('NFC', BeautifulSoup(html, 'lxml').get_text(' '))
+    mid = re.search(r'#\s*0*(\d+)', text)
+    md = re.search(r'(\d{2}/\d{2}/\d{4})\s*(\d{1,2})h:?(\d{2})', text)
+    if not mid or not md:
+        return None
+    if draw_id is not None and int(mid.group(1)) != draw_id:
+        return None
+    rest = text[md.end():]
+    mt = _RE_TONG.search(rest)
+    if not mt:
+        return None
+    nums = [int(c) for c in re.findall(r'\d', rest[:mt.start()])]
+    total = int(mt.group(1))
+    if len(nums) != 3 or not all(1 <= n <= 6 for n in nums) or total != sum(nums):
+        return None
+    return {
+        'draw_id':   int(mid.group(1)),
+        'numbers':   nums,
+        'draw_date': _gio_vn_sang_utc(md.group(1), md.group(2), md.group(3)),
+        'total':     total,
+        'size':      None,
+    }
+
+
 def _parse_bingo18(html: str) -> list:
-    """Parse HTML → list of draw dicts."""
+    """Danh sach ky tu mot trang HTML: giao dien moi (P308), neu khong co thi thu giao dien cu."""
+    return _parse_ket_qua(html) or _parse_bingo18_cu(html)
+
+
+def _parse_bingo18_cu(html: str) -> list:
+    """Giao dien cu truoc 25/12/2026 (khoi CssDivBingo tren trang chu). Giu lai phong khi Vietlott
+    quay lai giao dien cu hoac mot trang khac con dung no."""
     soup    = BeautifulSoup(html, 'lxml')
     results = []
 
@@ -264,24 +360,63 @@ def cho_sau_loi(n: int, co: int = None) -> float:
     return min(co * 2 ** (n - LOI_MANG_LAM_MOI + 1), CHO_TOI_DA)
 
 
-def fetch_homepage() -> list:
+# P308: parser doc duoc 0 ky tu trang ket qua (HTTP 200) lien tuc -> nhieu kha nang Vietlott lai doi
+# giao dien. 25/12/2026 watcher im lang 13 tieng vi khong ai biet. Quá CANH_BAO_RONG_GIAY thi nhan Telegram 1 lan.
+CANH_BAO_RONG_GIAY = 900
+_VL_RONG = {'tu': 0.0, 'da_bao': False}
+
+
+def _theo_doi_rong(co_ky: bool, so_ky_tu: int = 0) -> None:
+    """Goi sau moi lan doc trang ket qua trang 1 (HTTP 200)."""
+    if co_ky:
+        if _VL_RONG['da_bao']:
+            _tg_send("✅ Vietlott: đọc lại được kết quả Bingo18 từ trang kết quả.")
+        _VL_RONG.update(tu=0.0, da_bao=False)
+        return
+    now = time.time()
+    if not _VL_RONG['tu']:
+        _VL_RONG['tu'] = now
+    if not _VL_RONG['da_bao'] and now - _VL_RONG['tu'] >= CANH_BAO_RONG_GIAY:
+        _VL_RONG['da_bao'] = True
+        _tg_send(
+            "⚠️ WATCHER KHÔNG ĐỌC ĐƯỢC KỲ NÀO TỪ VIETLOTT\n"
+            f"Trang {KET_QUA_URL} trả HTTP 200 ({so_ky_tu} ký tự) nhưng parser không tìm thấy kỳ nào "
+            f"suốt {int((now - _VL_RONG['tu']) // 60)} phút. Nhiều khả năng Vietlott lại đổi giao diện "
+            "hoặc chặn bot — app sẽ đứng ở kỳ cũ cho tới khi sửa parser (sync_to_supabase._parse_ket_qua)."
+        )
+
+
+def _tai_ket_qua(trang: int = 1) -> list:
+    """Doc mot trang danh sach ket qua Bingo18 (10 ky/trang, moi nhat tren cung)."""
     try:
-        r = _session.get(HOME_URL, timeout=VL_TIMEOUT)
+        r = _session.get(KET_QUA_URL, params={'page': trang} if trang > 1 else None, timeout=VL_TIMEOUT)
         _vl_ok()
         if r.status_code == 200:
             kq = _parse_bingo18(r.text)
             if not kq:
-                _bao_vietlott('home-rong', f"trang chu HTTP 200 nhung khong doc duoc ky nao "
+                _bao_vietlott('home-rong', f"trang ket qua HTTP 200 nhung khong doc duoc ky nao "
                                            f"({len(r.text)} ky tu) — trang doi giao dien / trang chan bot?")
+            if trang == 1:
+                _theo_doi_rong(bool(kq), len(r.text))
             return kq
-        _bao_vietlott(f'home-{r.status_code}', f"trang chu tra HTTP {r.status_code}"
+        _bao_vietlott(f'home-{r.status_code}', f"trang ket qua tra HTTP {r.status_code}"
                       + (" (bi gioi han toc do)" if r.status_code == 429 else ""))
     except requests.exceptions.RequestException as e:
         _vl_loi_mang(e)
-        _bao_vietlott('home-loi', f"trang chu loi ket noi (lan {_VL_LOI['lien_tiep']} lien tiep): {e}")
+        _bao_vietlott('home-loi', f"trang ket qua loi ket noi (lan {_VL_LOI['lien_tiep']} lien tiep): {e}")
     except Exception as e:
-        _bao_vietlott('home-loi', f"trang chu loi ket noi: {e}")
+        _bao_vietlott('home-loi', f"trang ket qua loi ket noi: {e}")
     return []
+
+
+def fetch_homepage() -> list:
+    """10 ky moi nhat (ten giu tu thoi con doc trang chu)."""
+    return _tai_ket_qua(1)
+
+
+def fetch_ket_qua_trang(trang: int) -> list:
+    """Trang thu `trang` (>=2) cua danh sach ket qua — de bat kip khi thieu hon 10 ky."""
+    return _tai_ket_qua(trang)
 
 
 # P306: NGUON PHU khi vietlott.vn khong tra duoc gi (chan IP / timeout / 403 / 429).
@@ -350,7 +485,7 @@ def fetch_detail(draw_id: int, tries: int = 3):
     danh sách "Vietlott không có" — vĩnh viễn đến khi khởi động lại. Đó là lý do
     55 kỳ thiếu không tự bù được.
     """
-    url = f"{DETAIL_URL}?nocatche=1&id={draw_id:07d}"
+    url = f"{DETAIL_URL}?drawCode={draw_id:07d}"      # P308: DrawPopup (giao dien moi)
     for lan in range(tries):
         try:
             r = _session.get(url, timeout=VL_TIMEOUT)
@@ -361,12 +496,10 @@ def fetch_detail(draw_id: int, tries: int = 3):
                     time.sleep(20 * (lan + 1))
                 continue
             if r.status_code == 200:
-                results = _parse_bingo18(r.text)
-                if results:
-                    result = results[0]
-                    if not result.get('draw_id'):
-                        result['draw_id'] = draw_id
+                result = _parse_chi_tiet(r.text, draw_id)
+                if result:
                     return result
+                _bao_vietlott('detail-rong', f"trang ky #{draw_id} HTTP 200 nhung khong doc duoc (chua co ky / doi giao dien?)")
             else:
                 _bao_vietlott(f'detail-{r.status_code}', f"trang ky #{draw_id} tra HTTP {r.status_code}")
             return None
@@ -388,6 +521,31 @@ def get_latest() -> dict | None:
     return max(results, key=lambda x: x['draw_id'])
 
 
+MAX_TRANG_BAT_KIP = 6   # 6 trang x 10 ky = 60 ky (~6 gio) moi lan bat kip
+
+
+def _bat_kip_nhieu_trang(new: list, last_id: int) -> list:
+    """P308: trang ket qua chi co 10 ky. Neu ky cu nhat trong do van lon hon last_id+1 thi con
+    ky nam o trang sau (watcher vua song lai sau gian doan) -> doc them trang 2, 3... (cach nhau
+    2 giay), dung khi het ky moi / khong them duoc ky nao / loi (429...) / het MAX_TRANG_BAT_KIP.
+    Phan con thieu van do duoc bang va_lo_hong_tu_vietlott (hoi tung ky qua DrawPopup)."""
+    theo_id = {r['draw_id']: r for r in new}
+    for trang in range(2, MAX_TRANG_BAT_KIP + 1):
+        if min(theo_id) <= last_id + 1:
+            break
+        time.sleep(2.0)
+        them = fetch_ket_qua_trang(trang)
+        if not them:
+            break
+        truoc = len(theo_id)
+        for r in them:
+            if r['draw_id'] > last_id:
+                theo_id.setdefault(r['draw_id'], r)
+        if len(theo_id) == truoc:
+            break
+    return list(theo_id.values())
+
+
 def get_new_since(last_id: int) -> list:
     """
     Lấy kỳ mới hơn last_id.
@@ -399,7 +557,7 @@ def get_new_since(last_id: int) -> list:
     results = fetch_homepage()
     new = [r for r in results if r['draw_id'] > last_id]
     if new:
-        return sorted(new, key=lambda x: x['draw_id'])
+        return sorted(_bat_kip_nhieu_trang(new, last_id), key=lambda x: x['draw_id'])
 
     # Bước 2: poll detail từng kỳ (tối đa 5, dừng khi miss 2 liên tiếp)
     # P305: trang chủ vừa lỗi mạng -> chỉ dò 1 kỳ (còn thông thì lần sau dò tiếp),
@@ -1556,11 +1714,11 @@ def mode_test():
     print("\n--- Fetch Vietlott ---")
     results = fetch_homepage()
     if results:
-        print(f"✅  Lấy được {len(results)} kỳ từ trang chủ:")
+        print(f"✅  Lấy được {len(results)} kỳ từ trang kết quả:")
         for r in results:
             print(f"  #{r['draw_id']}  {r['numbers']}  {r.get('size')}  tổng={r.get('total')}")
     else:
-        print("❌  Không lấy được từ trang chủ")
+        print("❌  Không lấy được từ trang kết quả")
 
     print("\n--- Test trigger Cloud Run ---")
     trigger_prediction()

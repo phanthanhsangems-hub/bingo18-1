@@ -49,6 +49,8 @@ phu = [{'draw_id': 199134, 'numbers': [6, 2, 3]}, {'draw_id': 199135, 'numbers':
 def chay(home, detail, last=199134, nghi=0.0):
     S._NGUON_PHU['luc'] = nghi
     with mock.patch.object(S, 'fetch_homepage', return_value=home), \
+         mock.patch.object(S, 'fetch_ket_qua_trang', return_value=[]), \
+         mock.patch.object(S.time, 'sleep'), \
          mock.patch.object(S, 'fetch_detail', return_value=detail), \
          mock.patch.object(S, 'fetch_nguon_phu', return_value=phu) as fp:
         return S.get_new_since(last), fp
